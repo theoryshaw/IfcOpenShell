@@ -90,6 +90,13 @@ known one simply follows it.
 
 Reports state the link, as **magnitude = 0.25 × F₂**.
 
+**Magnitude As** also lists the forces at the load case's other points, as **at B: F₂: BC**. A force
+linked to one of those is carried over: known here, as large as the other times the ratio, along its
+own direction, as a cable's tension found at one end pulls the other end with the same force. When
+the other changes, as when its point is solved again, the carried force follows, and its own point is
+solved again too, along a chain of points. Reports give it as **F₁ = BC at B = 200.00 lbf (carried
+over)**.
+
 Known components
 ----------------
 

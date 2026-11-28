@@ -339,6 +339,36 @@ class Structural(bonsai.core.tool.Structural):
         return ifcopenshell.util.element.get_pset(activity, "BBIM_Structural", "SameMagnitudeAs") or None
 
     @classmethod
+    def get_carried_link(
+        cls,
+        activity: ifcopenshell.entity_instance,
+        activities: list[ifcopenshell.entity_instance],
+        overrides: Union[dict[str, Any], None] = None,
+    ) -> Union[tuple[ifcopenshell.entity_instance, float], None]:
+        """The applied load an applied load's magnitude is linked to, and how many times it is, if that load acts
+        elsewhere than among these, the forces at its own point: a force carried over from the point it was found
+        at, as a cable's tension from one end to the other, known here. None if it is not.
+
+        :param overrides: Links to take instead of applied loads' own, by GlobalId, as get_magnitude_links takes.
+        """
+        if overrides and activity.GlobalId in overrides:
+            link = overrides[activity.GlobalId]
+            guid, ratio = link if isinstance(link, tuple) else (link, 1.0)
+        else:
+            guid, ratio = cls.get_magnitude_link(activity), cls.get_magnitude_ratio(activity)
+        if not guid or not ratio or guid in {a.GlobalId for a in activities}:
+            return None
+        try:
+            other = tool.Ifc.get().by_guid(guid)
+        except RuntimeError:
+            return None
+        if not other.is_a("IfcStructuralActivity") or not other.AppliedLoad:
+            return None
+        if not other.AppliedLoad.is_a("IfcStructuralLoadSingleForce"):
+            return None
+        return other, ratio
+
+    @classmethod
     def get_magnitude_ratio(cls, activity: ifcopenshell.entity_instance) -> float:
         """How many times the magnitude of the applied load it is linked to an applied load's magnitude is, 1 if
         equal or unset"""

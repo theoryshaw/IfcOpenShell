@@ -152,6 +152,8 @@ def register():
     operator.DuplicateStructuralLoadCase.callbacks.append(tool.Structural.copy_calculator_state)
     # Loads moved to a point follow the loads they were moved from, whatever changed them.
     IfcStore.pre_commit_callbacks.append(tool.Structural.refresh_moved_loads)
+    # Forces carried over from another point follow it, as a cable's tension from one end to the other.
+    IfcStore.pre_commit_callbacks.append(operator.follow_carried_forces)
 
 
 def unregister():
@@ -163,6 +165,8 @@ def unregister():
         operator.DuplicateStructuralLoadCase.callbacks.remove(tool.Structural.copy_calculator_state)
     if tool.Structural.refresh_moved_loads in IfcStore.pre_commit_callbacks:
         IfcStore.pre_commit_callbacks.remove(tool.Structural.refresh_moved_loads)
+    if operator.follow_carried_forces in IfcStore.pre_commit_callbacks:
+        IfcStore.pre_commit_callbacks.remove(operator.follow_carried_forces)
     if not bpy.app.background:
         bpy.utils.unregister_tool(workspace.StructuralTool)
     del bpy.types.Scene.BIMStructuralProperties

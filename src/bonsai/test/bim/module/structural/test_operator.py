@@ -630,6 +630,54 @@ class TestSolvingAtOneItemOnly(NewFile):
         write_activity_forces(get_resolved_forces(activities["W"])[0])
         assert size("CB") == pytest.approx(3.0) and size("W") == pytest.approx(7.56, abs=1e-3)
 
+    def test_a_cable_force_found_at_one_end_is_carried_over_to_the_other(self):
+        from bonsai.bim.module.structural.operator import (
+            follow_carried_forces,
+            get_resolved_forces,
+            write_activity_forces,
+        )
+        from bonsai.bim.module.structural.report import get_carried_steps
+
+        # Example 2.26: at B, W = 100 down, AB to the left and BC up at 30 degrees; at C, CB back to B, CD to the right
+        # and CE up and left on a 4:3 slope.
+        ifc = ifcopenshell.file(schema="IFC4")
+        tool.Ifc.set(ifc)
+        ifcopenshell.api.root.create_entity(ifc, ifc_class="IfcProject")
+        case = ifcopenshell.api.structural.add_structural_load_case(ifc, name="Case")
+        cos, sin = math.cos(math.radians(30)), 0.5
+        found = {}
+        for point_name, forces in (
+            ("B", (("W", (0.0, 0.0, -100.0), True), ("AB", (-1.0, 0.0, 0.0), False), ("BC", (cos, 0.0, sin), False))),
+            ("C", (("CB", (-cos, 0.0, -sin), True), ("CD", (1.0, 0.0, 0.0), False), ("CE", (-0.6, 0.0, 0.8), False))),
+        ):
+            point = ifcopenshell.api.root.create_entity(ifc, ifc_class="IfcStructuralPointConnection", name=point_name)
+            for name, force, known in forces:
+                load = ifcopenshell.api.structural.add_structural_load(
+                    ifc, name=name, ifc_class="IfcStructuralLoadSingleForce"
+                )
+                load.ForceX, load.ForceY, load.ForceZ = force
+                found[name] = ifcopenshell.api.structural.add_structural_activity(
+                    ifc, applied_load=load, structural_member=point, ifc_class="IfcStructuralPointAction"
+                )
+                ifcopenshell.api.group.assign_group(ifc, products=[found[name]], group=case)
+                tool.Structural.set_locks(found[name], known, True)
+            tool.Structural.set_resultant(point, case, True, True, (0.0, 0.0, 0.0))
+        tool.Structural.set_magnitude_link(found["CB"], found["BC"])  # The same cable's tension, at its other end.
+        size = lambda name: math.hypot(*tool.Structural.get_force(found[name].AppliedLoad))
+        write_activity_forces(get_resolved_forces(found["W"])[0])
+        follow_carried_forces()
+        assert (size("AB"), size("BC")) == pytest.approx((173.2, 200.0), abs=0.05)
+        assert (size("CB"), size("CE"), size("CD")) == pytest.approx((200.0, 125.0, 248.2), abs=0.05)
+        steps = get_carried_steps(
+            [found["CB"], found["CD"], found["CE"]], [{"symbol": f"F_{{{i}}}"} for i in (1, 2, 3)], " lbf"
+        )
+        assert steps == ["F_{1} = \\text{BC at B} = 200.00 lbf\\quad\\text{(carried over)}"]
+        # Half as much again at B, and C follows: CB 300, CE 187.5, CD 372.3.
+        found["W"].AppliedLoad.ForceZ = -150.0
+        write_activity_forces(get_resolved_forces(found["W"])[0])
+        follow_carried_forces()
+        assert (size("CB"), size("CE"), size("CD")) == pytest.approx((300.0, 187.5, 372.3), abs=0.05)
+
     def test_a_load_used_once_is_changed_in_place(self):
         from bonsai.bim.module.structural.operator import get_resolved_forces, write_activity_forces
 

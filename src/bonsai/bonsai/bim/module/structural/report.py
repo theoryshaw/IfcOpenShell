@@ -633,6 +633,7 @@ def get_resultant_calculation(
         rows.append(get_table_row(force["symbol"], name, force["magnitude"], force["direction"], found, color))
         rows[-1]["magnitude"] += f" {unit}"
     solving, find = get_solving_steps(forces, text_unit, resultant_eighth)
+    solving = get_carried_steps(activities, forces, text_unit) + solving
     solving += get_capacity_steps(activities, forces, text_unit)
     # Components first, then the unknowns found from them, then the resultant with what was found.
     found = {
@@ -710,6 +711,28 @@ def get_resultant_calculation(
             else ""
         ),
     }
+
+
+def get_carried_steps(
+    activities: list[ifcopenshell.entity_instance], forces: list[dict[str, Any]], text_unit: str
+) -> list[str]:
+    """The forces carried over from another point, known here as found there, as a cable's tension at one end is at
+    the other"""
+    steps = []
+    for i, activity in enumerate(activities):
+        if not (link := tool.Structural.get_carried_link(activity, activities)):
+            continue
+        other, ratio = link
+        connects = other.AssignedToStructuralItem
+        at = (connects[0].RelatingElement.Name or "Unnamed") if connects else "another point"
+        name = re.sub(r"([#$%&_{}])", r"\\\1", other.AppliedLoad.Name or "Unnamed")
+        magnitude = math.hypot(*tool.Structural.get_force(other.AppliedLoad)) * ratio
+        times = "" if math.isclose(ratio, 1.0) else f"{ratio:g} \\times "
+        steps.append(
+            f"{forces[i]['symbol']} = {times}\\text{{{name} at {at}}} = {magnitude:.2f}{text_unit}"
+            f"\\quad\\text{{(carried over)}}"
+        )
+    return steps
 
 
 def get_capacity_steps(

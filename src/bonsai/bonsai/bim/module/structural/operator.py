@@ -1902,6 +1902,7 @@ def get_resolved_forces(
         get_solving_force(a.AppliedLoad, (forces or {}).get(a.id(), get_force(a.AppliedLoad)), lock)
         for a, lock in zip(activities, lock_values)
     ]
+    values, lock_values, carried = carry_linked_forces(activities, values, lock_values, links)
     ids = [a.GlobalId for a in activities]
     maximise = ids.index(resultant["Maximise"]) if resultant.get("Maximise") in ids else None
     solved, _, error = solve_factored(
@@ -1916,7 +1917,69 @@ def get_resolved_forces(
     )
     if error:
         return None, error
-    return {a: f for a, f, lock in zip(activities, solved, lock_values) if not all(lock)}, ""
+    return {
+        a: f for i, (a, f, lock) in enumerate(zip(activities, solved, lock_values)) if not all(lock) or i in carried
+    }, ""
+
+
+def carry_linked_forces(
+    activities: list[ifcopenshell.entity_instance],
+    values: list[tuple],
+    locks: list[tuple[bool, bool]],
+    links: Union[dict[str, Any], None] = None,
+) -> tuple[list[tuple], list[tuple[bool, bool]], set[int]]:
+    """The forces linked to a force at another point taken as known, their magnitude that force's times the
+    ratio, along their own direction: carried over from where it was found, as a cable's tension from one end to
+    the other. With the indices of those carried, to be written as solved ones are."""
+    values, locks, carried = list(values), list(locks), set()
+    for i, activity in enumerate(activities):
+        if not (link := tool.Structural.get_carried_link(activity, activities, links)):
+            continue
+        other, ratio = link
+        size = math.hypot(*values[i])
+        if not size:
+            continue  # No direction to carry it along.
+        magnitude = math.hypot(*get_force(other.AppliedLoad)) * ratio
+        values[i] = tuple(c * magnitude / size for c in values[i])
+        locks[i] = (True, locks[i][1])
+        carried.add(i)
+    return values, locks, carried
+
+
+def follow_carried_forces() -> None:
+    """Keep the forces carried over from another point in step with it, and solve again each point keeping a
+    resultant that has one: run at the end of each IFC operator, chains settling in as many passes as they are
+    long, as a cable's tension found at one end changes at the other"""
+    ifc_file = tool.Ifc.get()
+    if not ifc_file or not hasattr(ifc_file, "schema") or ifc_file.schema == "IFC2X3":
+        return
+    linked = [a for a in ifc_file.by_type("IfcStructuralActivity") if tool.Structural.get_magnitude_link(a)]
+    if not linked:
+        return
+    for _ in range(5):
+        changed = False
+        for activity in linked:
+            connects = activity.AssignedToStructuralItem
+            load_case = tool.Structural.get_activity_load_case(activity)
+            if not connects or not load_case or not activity.AppliedLoad:
+                continue
+            item = connects[0].RelatingElement
+            here = tool.Structural.get_chain_activities(item, load_case)
+            if not tool.Structural.get_carried_link(activity, here):
+                continue  # Linked at its own point, as the solve there keeps it.
+            forces, error = get_resolved_forces(activity)
+            if error:
+                continue
+            if forces is None:
+                # No resultant kept there: the carried force alone.
+                values, _, carried = carry_linked_forces([activity], [get_force(activity.AppliedLoad)], [(True, True)])
+                forces = {activity: values[0]} if carried else {}
+            forces = {a: f for a, f in forces.items() if not np.allclose(f, get_force(a.AppliedLoad))}
+            if forces:
+                write_activity_forces(forces)
+                changed = True
+        if not changed:
+            break
 
 
 def write_activity_forces(forces: dict[ifcopenshell.entity_instance, tuple]) -> None:
@@ -2015,9 +2078,14 @@ def solve_resultant(
         )
         resultant = (x, 0.0, z)
     maximise = int(props.maximise) - 1 if props.maximise not in ("", "NONE") else None
-    forces, resultant, error = solve_factored(
+    values, locks, carried = carry_linked_forces(
         activities[: len(loads)],
         [get_solving_force(load, get_force(load), lock) for load, lock in zip(loads, locks)],
+        locks,
+    )
+    forces, resultant, error = solve_factored(
+        activities[: len(loads)],
+        values,
         locks,
         resultant,
         (props.magnitude_locked, props.direction_locked),
@@ -2026,7 +2094,15 @@ def solve_resultant(
     )
     if error:
         return None, None, error
-    return {a: force for a, force, lock in zip(activities, forces, locks) if not all(lock)}, resultant, ""
+    return (
+        {
+            a: force
+            for i, (a, force, lock) in enumerate(zip(activities, forces, locks))
+            if not all(lock) or i in carried
+        },
+        resultant,
+        "",
+    )
 
 
 # Items for Edit Resultant's Make Largest, kept referenced while its dialog is open, as Blender requires.
@@ -2474,6 +2550,18 @@ def get_same_magnitude_items(self, context: bpy.types.Context) -> list[tuple[str
             if other != activity:
                 name = f"F{str(n).translate(subscripts)}: {other.AppliedLoad.Name or 'Unnamed'}"
                 same_magnitude_items.append((str(other.id()), name, "Of equal magnitude to this force"))
+        # Forces at the load case's other points, to carry one over, as a cable's tension found at its other end.
+        load_case = tool.Structural.get_activity_load_case(activity)
+        for item in tool.Structural.get_point_items(load_case) if load_case else []:
+            if item == connects[0].RelatingElement:
+                continue
+            chain = tool.Structural.get_chain_activities(item, load_case)
+            others = [a for a in chain if a.AppliedLoad and a.AppliedLoad.is_a("IfcStructuralLoadSingleForce")]
+            for n, other in enumerate(others, 1):
+                name = f"at {item.Name or 'Unnamed'}: F{str(n).translate(subscripts)}: {other.AppliedLoad.Name or 'Unnamed'}"
+                same_magnitude_items.append(
+                    (str(other.id()), name, "Of equal magnitude to this force at another point, carried over from it")
+                )
     return same_magnitude_items
 
 

@@ -298,6 +298,62 @@ class Structural(bonsai.core.tool.Structural):
             cls.edit_bbim_structural(activity, {"Capacity": capacity})
 
     @classmethod
+    def get_toward(cls, activity: ifcopenshell.entity_instance) -> Union[ifcopenshell.entity_instance, None]:
+        """The point an applied load's force is pointed toward, along the line to it, as a member's force acts
+        along the member, if it is and the point is still there"""
+        guid = ifcopenshell.util.element.get_pset(activity, "BBIM_Structural", "Toward")
+        try:
+            point = tool.Ifc.get().by_guid(guid) if guid else None
+        except RuntimeError:
+            return None
+        return point if point and point.is_a("IfcStructuralPointConnection") else None
+
+    @classmethod
+    def set_toward(
+        cls, activity: ifcopenshell.entity_instance, point: Union[ifcopenshell.entity_instance, None]
+    ) -> None:
+        guid = point.GlobalId if point else None
+        if guid != ifcopenshell.util.element.get_pset(activity, "BBIM_Structural", "Toward"):
+            cls.edit_bbim_structural(activity, {"Toward": guid})
+
+    @classmethod
+    def get_toward_force(cls, activity: ifcopenshell.entity_instance) -> Union[tuple[float, float, float], None]:
+        """An applied load's force turned back onto the line from its point to the point it is pointed toward, in
+        Blender's axes, the size and sense it had kept, a pull or a push along the member, if it has come off that
+        line, as after either point moved. None if it has not, or is pointed toward none."""
+        if not (point := cls.get_toward(activity)) or not (connects := activity.AssignedToStructuralItem):
+            return None
+        if not activity.AppliedLoad or not activity.AppliedLoad.is_a("IfcStructuralLoadSingleForce"):
+            return None
+        has_point = lambda obj: obj and obj.type == "MESH" and obj.data.vertices
+        at, to = tool.Ifc.get_object(connects[0].RelatingElement), tool.Ifc.get_object(point)
+        if not has_point(at) or not has_point(to):
+            return None
+        line = (to.matrix_world @ to.data.vertices[0].co) - (at.matrix_world @ at.data.vertices[0].co)
+        length = math.hypot(line.x, line.z)
+        if length < 1e-9:
+            return None
+        ux, uz = line.x / length, line.z / length
+        x, y, z = cls.get_force(activity.AppliedLoad)
+        size = math.hypot(x, z)
+        along = x * ux + z * uz
+        sense = 1.0 if along > 0 else -1.0 if along < 0 else (-1.0 if cls.get_push(activity) else 1.0)
+        force = (sense * size * ux, y, sense * size * uz)
+        tolerance = 1e-9 * max(1.0, size)
+        if math.isclose(force[0], x, abs_tol=tolerance) and math.isclose(force[2], z, abs_tol=tolerance):
+            return None
+        return force
+
+    @classmethod
+    def are_toward_forces_stale(cls) -> bool:
+        """Whether any force pointed toward a point has come off the line to it, as after a move that ran no IFC
+        operator to turn it"""
+        ifc_file = tool.Ifc.get()
+        if not ifc_file or not hasattr(ifc_file, "schema") or ifc_file.schema == "IFC2X3":
+            return False
+        return any(cls.get_toward_force(a) for a in ifc_file.by_type("IfcStructuralActivity"))
+
+    @classmethod
     def get_known_component(cls, activity: ifcopenshell.entity_instance) -> Union[str, None]:
         """Which component of an applied load is known, X or Z, its magnitude following from it and its direction"""
         component = ifcopenshell.util.element.get_pset(activity, "BBIM_Structural", "KnownComponent")

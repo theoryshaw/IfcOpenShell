@@ -1083,6 +1083,106 @@ class TestPlacingAPoint(NewFile):
         # Written to the IFC, not only moved in Blender.
         assert c.ObjectPlacement.RelativePlacement.Location.Coordinates == pytest.approx((at.x, 0.0, at.z))
 
+    def get_force_props(self, c, **values):
+        props = SimpleNamespace(
+            input_mode="ANGLE", magnitude=500.0, direction="Q1", angle=0.0, rise=1.0, run=1.0, x=0.0, y=0.0, z=0.0
+        )
+        props.__dict__.update(force_point=c.id(), has_axes=False, on_axes=False, direction_locked=False, **values)
+        props.get_components = lambda: (props.x, props.y, props.z)
+        return props
+
+    def get_force_direction(self, props):
+        x, z = tool.Structural.get_in_plane_components(
+            props.input_mode,
+            magnitude=props.magnitude,
+            angle=props.angle,
+            rise=props.rise,
+            run=props.run,
+            direction=props.direction,
+        )
+        return x, z
+
+    def test_a_force_pointed_toward_another_point(self):
+        """Problem 2.29: the force at C in member BC, along the line from C to B"""
+        from bonsai.bim.module.structural.operator import update_toward_point
+
+        _, b, c, _ = self.setup_points()
+        props = self.get_force_props(c, toward_point=str(b.id()))
+        update_toward_point(props, bpy.context)
+        # From C at (3, 0) to B at (1, 0.5), keeping its magnitude, its direction now known.
+        x, z = self.get_force_direction(props)
+        assert (x, z) == pytest.approx((-2.0 * 500 / math.hypot(2, 0.5), 0.5 * 500 / math.hypot(2, 0.5)))
+        assert props.direction_locked
+
+    def test_a_force_pointed_toward_another_point_from_its_components(self):
+        from bonsai.bim.module.structural.operator import update_toward_point
+
+        _, b, c, _ = self.setup_points()
+        props = self.get_force_props(c, toward_point=str(b.id()), input_mode="COMPONENTS", x=0.0, z=-300.0)
+        update_toward_point(props, bpy.context)
+        assert props.input_mode == "ANGLE"
+        assert props.magnitude == pytest.approx(300.0)
+        x, z = self.get_force_direction(props)
+        assert z / x == pytest.approx(-0.25) and x < 0
+
+    def test_toward_lists_the_other_points(self):
+        from bonsai.bim.module.structural.operator import get_toward_point_items
+
+        _, b, c, _ = self.setup_points()
+        items = get_toward_point_items(self.get_force_props(c), bpy.context)
+        assert [i[1] for i in items] == ["None", "B"]
+
+    def apply_toward(self, b, c, c_obj, **values):
+        """A force at C pointed toward B, as along member BC"""
+        bpy.ops.object.select_all(action="DESELECT")
+        c_obj.select_set(True)
+        bpy.ops.bim.apply_structural_load(
+            load_group="0", input_mode="COMPONENTS", force_point=c.id(), toward_point=str(b.id()), **values
+        )
+        (activity,) = ifcopenshell.util.structural.get_item_activities(c)
+        return activity
+
+    def test_a_force_follows_the_point_it_is_pointed_toward(self):
+        from bonsai.bim.module.structural.operator import follow_toward_points
+
+        _, b, c, c_obj = self.setup_points()
+        # Toward B, at (1, 0.5) from C at (3, 0): 2 left and 0.5 up.
+        activity = self.apply_toward(b, c, c_obj, x=-200.0, z=50.0)
+        assert tool.Structural.get_toward(activity) == b
+        assert tool.Structural.get_toward_force(activity) is None  # On the line already.
+        # B moves to straight above C: the force turns to point up, its size kept.
+        b_obj = tool.Ifc.get_object(b)
+        b_obj.location = (3.0, 0.0, 2.0)
+        bpy.context.view_layer.update()
+        assert tool.Structural.are_toward_forces_stale()
+        follow_toward_points()
+        size = math.hypot(200.0, 50.0)
+        assert tool.Structural.get_force(activity.AppliedLoad) == pytest.approx((0.0, 0.0, size))
+        assert not tool.Structural.are_toward_forces_stale()
+
+    def test_a_push_toward_a_point_stays_a_push(self):
+        from bonsai.bim.module.structural.operator import follow_toward_points
+
+        _, b, c, c_obj = self.setup_points()
+        # A strut's push at C, from B's side: the force acts away from B.
+        from bonsai.bim.module.structural.operator import write_activity_forces
+
+        activity = self.apply_toward(b, c, c_obj, x=-200.0, z=50.0)
+        write_activity_forces({activity: (200.0, 0.0, -50.0)})
+        tool.Structural.set_push(activity, True)
+        assert tool.Structural.get_toward_force(activity) is None  # Still on the line, the other way along it.
+        b_obj = tool.Ifc.get_object(b)
+        b_obj.location = (3.0, 0.0, 2.0)
+        bpy.context.view_layer.update()
+        follow_toward_points()
+        assert tool.Structural.get_force(activity.AppliedLoad) == pytest.approx((0.0, 0.0, -math.hypot(200.0, 50.0)))
+
+    def test_no_point_toward_no_link(self):
+        _, b, c, c_obj = self.setup_points()
+        activity = self.apply_toward(b, c, c_obj, x=-200.0, z=50.0)
+        tool.Structural.set_toward(activity, None)
+        assert tool.Structural.get_toward(activity) is None
+
     def setup_cables(self):
         """Example 2.23: C hung from A by a cable down at 60 degrees, and from B, 2 to its right, at 30"""
         ifc, b, c, c_obj = self.setup_points()

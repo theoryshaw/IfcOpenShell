@@ -94,7 +94,7 @@ def refresh_moved_loads_after_moves() -> Union[float, None]:
     are out of step, as IFC Move will have refreshed them already"""
     if is_moving():
         return 0.2  # Asked again until the move ends.
-    if tool.Ifc.get() and tool.Structural.are_moved_loads_stale():
+    if tool.Ifc.get() and (tool.Structural.are_moved_loads_stale() or tool.Structural.are_toward_forces_stale()):
         try:
             bpy.ops.bim.refresh_moved_structural_loads()
         except RuntimeError:

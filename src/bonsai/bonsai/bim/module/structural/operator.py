@@ -1774,6 +1774,12 @@ def update_force_inputs(self: "StructuralForceInput", context: bpy.types.Context
             self.angle = round(angle, 9)
         finally:
             is_normalising_angle = False
+    # A direction changed by hand off the line to the point it was pointed toward is no longer pointed toward it.
+    if getattr(self, "toward_point", "0") not in ("", "0") and not is_aiming:
+        line = get_toward_line(self)
+        x, _, z = get_force_components(self)
+        if line and (x or z) and abs(x * line[1] - z * line[0]) > 1e-6 * math.hypot(x, z) * math.hypot(*line):
+            self.toward_point = "0"
     # Keep a generated name in step with the values, but never overwrite a name the user typed.
     if self.load_category and (not self.load_name or DEFAULT_LOAD_NAME.match(self.load_name)):
         self.load_name = get_default_load_name(self, self.load_category)
@@ -2181,6 +2187,63 @@ def clear_previews(context: bpy.types.Context) -> None:
         redraw_loads(context)
 
 
+# The points a force can be pointed toward, kept referenced for Blender's enum, which does not copy them.
+toward_point_items: list[tuple[str, str, str]] = []
+
+
+def get_toward_point_items(self: "StructuralForceInput", context: bpy.types.Context) -> list[tuple[str, str, str]]:
+    global toward_point_items
+    points = [p for p in tool.Ifc.get().by_type("IfcStructuralPointConnection") if p.id() != self.force_point]
+    toward_point_items = [("0", "None", "Enter the direction by its angle or slope")] + [
+        (str(p.id()), p.Name or "Unnamed", f"Along the line to {p.Name or 'Unnamed'}, as a member's force is")
+        for p in sorted(points, key=lambda p: p.Name or "")
+    ]
+    return toward_point_items
+
+
+# Set while Toward fills the direction, so that filling it does not count as changing it by hand.
+is_aiming = False
+
+
+def get_toward_line(props: "StructuralForceInput") -> Union[tuple[float, float], None]:
+    """The line in the X-Z plane from the force's point to the point Toward names, if both have a vertex"""
+    if props.toward_point in ("", "0") or not props.force_point:
+        return None
+    ifc_file = tool.Ifc.get()
+    try:
+        at, to = (tool.Ifc.get_object(ifc_file.by_id(i)) for i in (props.force_point, int(props.toward_point)))
+    except (RuntimeError, ValueError):
+        return None
+    if not (has_point_vertex(at) and has_point_vertex(to)):
+        return None
+    line = get_vertex_location(to) - get_vertex_location(at)
+    return (line.x, line.z) if line.x or line.z else None
+
+
+def update_toward_point(self: "StructuralForceInput", context: bpy.types.Context) -> None:
+    """Fill the direction from the force's point toward the point chosen, as a member's force acts along it: a
+    pull toward it, a push arriving from its side, as Acts As takes the angle"""
+    if not (line := get_toward_line(self)):
+        return
+    x, z = line
+    global is_aiming
+    is_aiming = True
+    try:
+        if self.input_mode == "COMPONENTS":
+            magnitude = math.hypot(*self.get_components())
+            self.input_mode = "ANGLE"
+        else:
+            magnitude = self.magnitude
+        if is_on_axes(self):
+            x, z = tool.Structural.to_axes(x, z, self.axes_tilt)
+        set_in_plane_direction(self, x, z)
+        self.magnitude = magnitude
+        if hasattr(self, "direction_locked"):
+            self.direction_locked = True
+    finally:
+        is_aiming = False
+
+
 class StructuralForceInput(get_direction_input("the force", update_force_inputs, {"ANIMATABLE"})):
     """Force inputs shared by the Apply Load and Edit Load dialogs."""
 
@@ -2282,6 +2345,18 @@ class StructuralForceInput(get_direction_input("the force", update_force_inputs,
     has_axes: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
     axes_tilt: bpy.props.FloatProperty(options={"HIDDEN", "SKIP_SAVE"})
     was_on_axes: bpy.props.BoolProperty(options={"HIDDEN", "SKIP_SAVE"})
+    # The one point the force is applied to, if it is, which Toward points it from.
+    force_point: bpy.props.IntProperty(options={"HIDDEN", "SKIP_SAVE"})
+    toward_point: bpy.props.EnumProperty(
+        name="Toward",
+        description=(
+            "Point the force along the line to another point, as a member's force acts along the member: a pull "
+            "toward it, a push arriving from its side"
+        ),
+        items=get_toward_point_items,
+        options={"SKIP_SAVE"},
+        update=update_toward_point,
+    )
 
     def get_components(self) -> tuple[float, float, float]:
         return get_force_components(self)
@@ -2328,6 +2403,8 @@ class StructuralForceInput(get_direction_input("the force", update_force_inputs,
             if self.axes == "LOCAL_COORDS" and category == "IfcStructuralSurfaceMember":
                 layout.label(text="Z is normal to the surface", icon="ORIENTATION_NORMAL")
         layout.row().prop(self, "input_mode", expand=True)
+        if self.force_point and category == "IfcStructuralPointConnection":
+            layout.prop(self, "toward_point")
         if self.input_mode == "COMPONENTS":
             if show_locks:
                 row = layout.row(align=True)
@@ -2447,6 +2524,8 @@ class ApplyStructuralLoad(bpy.types.Operator, tool.Ifc.Operator, StructuralForce
             self.load_group = shown
         if (tilt := get_common_tilt(self.get_targets(context)[1])) is not None:
             self.has_axes, self.axes_tilt = True, tilt
+        if category == "IfcStructuralPointConnection" and len(targets := self.get_targets(context)[1]) == 1:
+            self.force_point = targets[0].id()
         self.load_name = self.get_default_load_name(category)
         return context.window_manager.invoke_props_dialog(self, width=350)
 
@@ -2520,6 +2599,7 @@ class ApplyStructuralLoad(bpy.types.Operator, tool.Ifc.Operator, StructuralForce
             tool.Structural.set_push(activity, self.acts_as == "PUSH")
             known = None if self.given == "MAGNITUDE" or is_on_axes(self) else self.given
             tool.Structural.set_known_component(activity, known)
+            tool.Structural.set_toward(activity, get_toward_point(self))
         resolve_resultants(self, activities)
         self.show_load_group(context, group)
         return {"FINISHED"}
@@ -2864,6 +2944,8 @@ class EditStructuralLoadValues(
         items = [c[0].RelatingElement for u in users if (c := u.AssignedToStructuralItem)]
         if category == "IfcStructuralPointConnection" and (tilt := get_common_tilt(items)) is not None:
             self.has_axes, self.axes_tilt = True, tilt
+        if category == "IfcStructuralPointConnection" and len(set(items)) == 1:
+            self.force_point = items[0].id()
         # ... but reopen in the way the load was entered if its generated name records it and still fits,
         # against the point's own axes if its eighth is primed.
         name = load.Name or ""
@@ -2913,6 +2995,9 @@ class EditStructuralLoadValues(
                 if str(other.id()) in [item[0] for item in get_same_magnitude_items(self, context)]:
                     self.same_magnitude_as = str(other.id())
                     self.magnitude_ratio = tool.Structural.get_magnitude_ratio(lock_activity)
+            if self.force_point and (toward := tool.Structural.get_toward(lock_activity)):
+                if str(toward.id()) in [item[0] for item in get_toward_point_items(self, context)]:
+                    self.toward_point = str(toward.id())
         if activities := self.get_movable_activities():
             groups = get_activity_load_groups(activities[0])
             self.load_group = str(groups[0].id()) if groups else "NONE"
@@ -3078,6 +3163,7 @@ class EditStructuralLoadValues(
             )
             tool.Structural.set_known_component(lock_activity, known)
             if self.load_category == "IfcStructuralPointConnection":
+                tool.Structural.set_toward(lock_activity, get_toward_point(self))
                 other = get_by_guid(get_same_magnitude_guid(self))
                 tool.Structural.set_magnitude_link(lock_activity, other, self.magnitude_ratio)
         # An applied load in several groups stays in all of them unless another load case is chosen.
@@ -3546,10 +3632,43 @@ class RefreshMovedStructuralLoads(bpy.types.Operator, tool.Ifc.Operator):
 
 
 def follow_moved_loads_after_move(context: bpy.types.Context) -> None:
-    """Bring moved loads into step once a move is confirmed, in its undo step, as a move is no IFC operator"""
+    """Bring moved loads, and forces pointed toward a point, into step once a move is confirmed, in its undo step,
+    as a move is no IFC operator"""
     ifc_file = tool.Ifc.get()
-    if ifc_file and any(tool.Structural.get_moved_loads(g) for g in ifc_file.by_type("IfcStructuralLoadGroup")):
+    if not ifc_file:
+        return
+    moved = any(tool.Structural.get_moved_loads(g) for g in ifc_file.by_type("IfcStructuralLoadGroup"))
+    if moved or tool.Structural.are_toward_forces_stale():
         bpy.ops.bim.refresh_moved_structural_loads()
+
+
+def get_toward_point(props: "StructuralForceInput") -> Union[ifcopenshell.entity_instance, None]:
+    """The point a dialog's force is pointed toward, if Toward names one"""
+    if props.toward_point in ("", "0") or not props.force_point:
+        return None
+    try:
+        return tool.Ifc.get().by_id(int(props.toward_point))
+    except (RuntimeError, ValueError):
+        return None
+
+
+def follow_toward_points() -> None:
+    """Turn each force pointed toward a point back onto the line to it, as a member's force follows the member,
+    and solve again each point keeping a resultant that has one: run at the end of each IFC operator, as a point
+    may have moved"""
+    ifc_file = tool.Ifc.get()
+    if not ifc_file or not hasattr(ifc_file, "schema") or ifc_file.schema == "IFC2X3":
+        return
+    forces = {a: f for a in ifc_file.by_type("IfcStructuralActivity") if (f := tool.Structural.get_toward_force(a))}
+    if not forces:
+        return
+    write_activity_forces(forces)
+    for activity in forces:
+        resolved, error = get_resolved_forces(activity)
+        if error or not resolved:
+            continue
+        if changed := {a: f for a, f in resolved.items() if not np.allclose(f, get_force(a.AppliedLoad))}:
+            write_activity_forces(changed)
 
 
 def add_structural_point(

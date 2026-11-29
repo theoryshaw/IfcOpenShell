@@ -80,6 +80,14 @@ Direction
 
    A force straight down is 0° in Q7 (or Q6).
 
+Toward
+   For a force at one point, another point to point it along the line to, as a member's force acts
+   along the member: at C, **Toward** B points it along BC. Its eighth and angle, or slope, are filled
+   in, and its direction known. Choose **Pull** for a member in tension or **Push** for one in
+   compression. The force stays on the line: when either point moves, by G, the gizmo or Place Point,
+   it turns with it, keeping its size and its pull or push, and a kept resultant there is solved again.
+   Changing its direction by hand ends the link.
+
 Given
    What is known: the **Magnitude**, or only its **X** or **Z** component, as a horizontal or vertical
    capacity. With a component given, the magnitude follows from it and the direction.

@@ -2371,7 +2371,9 @@ class StructuralForceInput(get_direction_input("the force", update_force_inputs,
                 xa, za = tool.Structural.to_axes(x, z, self.axes_tilt)
                 layout.label(text=f"x′ = {xa:.4f}   z′ = {za:.4f} {unit}", icon="ORIENTATION_LOCAL")
         if category == "IfcStructuralPointConnection":
-            layout.prop(self, "moment", text=f"Moment ↺+ ({get_moment_unit_symbol()})")
+            # Ready to type over when its moment was clicked to open the dialog, as a force's value is.
+            texts = {"moment": f"Moment ↺+ ({get_moment_unit_symbol()})"}
+            draw_with_lock(layout, self, ("moment",), focus=getattr(self, "focus", ""), texts=texts)
         if show_name:
             layout.prop(self, "load_name")
 

@@ -390,6 +390,86 @@ class TestLoadsInATurnedModel(NewFile):
         assert np.allclose(ShaderInfo().get_planar_loads_values([(activity, 1.0)], np.eye(3)), (0.0, 0.0, 5.0))
 
 
+class TestAMomentTakesItsForcesColour(NewFile):
+    """A couple applied with a force, in the same load, is drawn in the colour its force is drawn in"""
+
+    def make_point(self, *attributes):
+        ifc = ifcopenshell.file(schema="IFC4")
+        tool.Ifc.set(ifc)
+        ifcopenshell.api.root.create_entity(ifc, ifc_class="IfcProject")
+        model = ifcopenshell.api.structural.add_structural_analysis_model(ifc)
+        point = ifcopenshell.api.root.create_entity(ifc, ifc_class="IfcStructuralPointConnection")
+        ifcopenshell.api.structural.assign_structural_analysis_model(
+            ifc, products=[point], structural_analysis_model=model
+        )
+        activities = []
+        for values in attributes:
+            load = ifcopenshell.api.structural.add_structural_load(ifc, ifc_class="IfcStructuralLoadSingleForce")
+            ifcopenshell.api.structural.edit_structural_load(ifc, structural_load=load, attributes=values)
+            activities.append(
+                ifcopenshell.api.structural.add_structural_activity(
+                    ifc, ifc_class="IfcStructuralPointAction", applied_load=load, structural_member=point
+                )
+            )
+        props = tool.Structural.get_structural_props()
+        props.reference_frame = "GLOBAL_COORDS"
+        props.force_scale = 0.0
+        return [(a, 1.0) for a in activities]
+
+    def draw(self, items, mode):
+        tool.Structural.get_structural_props().force_display = mode
+        info = ShaderInfo()
+        info.shader = MagicMock()
+        info.shader.new.side_effect = lambda pattern: pattern
+        info.force_colors = {}
+        info.get_point_force_args(items, Vector((0.0, 0.0, 0.0)), np.eye(3))
+        return info
+
+    def draw_moments(self, info, items):
+        info.info, info.text_info, info.pickables = [], [], []
+        sources = info.get_point_moment_sources(items, np.eye(3))
+        moments = info.get_point_loads_values(items, np.eye(3))[3:]
+        info.get_point_moment_args(moments, np.zeros(3), np.eye(3), "", 1.0, sources)
+        return sources
+
+    def test_a_couple_with_its_force_is_drawn_in_its_colour(self):
+        items = self.make_point({"ForceZ": -10.0, "MomentY": -5.0}, {"ForceX": 4.0})
+        info = self.draw(items, "TIP_TO_TAIL")
+        color = info.force_colors[items[0][0].id()]
+        assert self.draw_moments(info, items) == [0, items[0][0].id(), 0]
+        assert [i["uniforms"][0][1] for i in info.info if i["shader"] == "SINGLE MOMENT"] == [color]
+        assert info.text_info[-1]["color"] == color
+
+    def test_a_couple_can_be_clicked_to_edit_its_load(self):
+        items = self.make_point({"ForceZ": -10.0, "MomentY": -5.0}, {"ForceX": 4.0})
+        info = self.draw(items, "TIP_TO_TAIL")
+        self.draw_moments(info, items)
+        (pickable,) = info.pickables
+        assert pickable["activity"] == items[0][0].id()
+        assert pickable["focus"] == "moment"
+        assert info.info[pickable["info"]]["shader"] == "SINGLE MOMENT"
+        # Picked along its ring round the point, not at the point itself.
+        assert all(np.isclose(np.linalg.norm(a), 0.3) for a, _ in pickable["segments"])
+        # Its value too, which opens the dialog with the moment ready to type over.
+        assert info.text_info[-1]["pickable"] == 0
+        assert info.text_info[-1]["focus"] == "moment"
+
+    def test_couples_from_two_loads_keep_the_axis_colour(self):
+        items = self.make_point({"ForceZ": -10.0, "MomentY": -5.0}, {"ForceX": 4.0, "MomentY": 2.0})
+        info = self.draw(items, "TIP_TO_TAIL")
+        assert self.draw_moments(info, items) == [0, 0, 0]
+        assert [i["uniforms"][0][1] for i in info.info if i["shader"] == "SINGLE MOMENT"] == [(0, 1, 0, 1)]
+        assert info.pickables == []  # Their sum is no one load's to edit.
+
+    def test_forces_drawn_in_components_give_no_colour(self):
+        items = self.make_point({"ForceZ": -10.0, "MomentY": -5.0}, {"ForceX": 4.0})
+        info = self.draw(items, "COMPONENTS")
+        assert info.force_colors == {}
+        self.draw_moments(info, items)
+        assert [i["uniforms"][0][1] for i in info.info if i["shader"] == "SINGLE MOMENT"] == [(0, 1, 0, 1)]
+        assert len(info.pickables) == 1  # Still its load's, to edit.
+
+
 class TestLocalAxesTurnWithTheItem(NewFile):
     """An item's topology, Axis and face plane are in its own coordinates: its local axes turn with its object"""
 

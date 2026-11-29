@@ -232,6 +232,8 @@ class ShaderInfo:
         # Arrows that stand for one applied load, so that they can be picked in the viewport to edit it.
         self.pickables = []
         self.tagging_object = None
+        # The colour each force was drawn in, by its activity's id, so that its moment can be drawn in it too.
+        self.force_colors: dict[int, tuple] = {}
         self.curve_members = {}
         self.point_members = {}
         self.surface_members = {}
@@ -749,7 +751,19 @@ class ShaderInfo:
                     }
                 )
                 suffix = f" ← {', '.join(sources)}" if sources else ""
-                self.get_point_moment_args(loads[3:], conn_location, rotation, suffix, max(sizes, default=1.0))
+                sources = self.get_point_moment_sources(activity_list, rotation)
+                self.get_point_moment_args(loads[3:], conn_location, rotation, suffix, max(sizes, default=1.0), sources)
+
+    def get_point_moment_sources(
+        self, activity_list: list[tuple[ifcopenshell.entity_instance, float]], rotation: np.ndarray
+    ) -> list[int]:
+        """For each of the X, Y and Z moments at a point, the id of the activity whose load it all comes from, as a
+        force and its couple are applied together, or 0 if it comes from more than one"""
+        sources = []
+        for axis in range(3, 6):
+            loads = [a for a, factor in activity_list if self.get_point_loads_values([(a, factor)], rotation)[axis]]
+            sources.append(loads[0].id() if len(loads) == 1 else 0)
+        return sources
 
     def get_load_marks(self) -> dict[int, tuple[Union[str, None], Union[str, None]]]:
         """For each point load, by its applied load's id, the load case it was moved from and its shared tag, if
@@ -1502,6 +1516,8 @@ class ShaderInfo:
         arriving = len(activities) == 1 and activities[0] in pushes
         flip = lambda point: 2 * location - point if arriving else point
         for i, (vector, color, has_angle, activity) in enumerate(vectors):
+            if has_angle and activity:  # A force drawn on its own, in its own colour, not a component.
+                self.force_colors[activity] = color
             tail = start if mode == "TIP_TO_TAIL" else location
             if mode == "PARALLELOGRAM" and i:
                 # Complete the parallelogram of the vectors so far and this one. Each side is coloured
@@ -2371,8 +2387,13 @@ class ShaderInfo:
         rotation: np.ndarray,
         suffix: str = "",
         size: float = 1.0,
+        activities: Union[list[int], None] = None,
     ) -> None:
         """get the args to the point shader for the X, Y and Z moments at a point, their labels ending in suffix.
+
+        A moment all of one load, as activities gives each, by its activity's id, is drawn in its force's colour,
+        so that they read as one, and can be hovered and clicked to edit that load, as its force's arrow can; any
+        other in its axis's colour.
 
         A moment about Y, turning in the X-Z plane a report draws, also gets a curved arrow there, sized to size, the
         point's diagram's, as the moment centre's is: drawn in reports only, the viewport having its own symbol."""
@@ -2384,7 +2405,10 @@ class ShaderInfo:
         ]
         if tool.Structural.get_structural_props().reference_frame == "LOCAL_COORDS":
             directions = [(rotation @ a, rotation @ b) for a, b in directions]
+        activities = activities or [0, 0, 0]
         colors = [(1, 0, 0, 1), (0, 1, 0, 1), (0, 0, 1, 1)]
+        force_colors = getattr(self, "force_colors", {})
+        colors = [force_colors.get(activity) or color for activity, color in zip(activities, colors)]
 
         for axis, (moment, (direction, d2), color) in enumerate(zip(moments, directions, colors)):
             if moment == 0:
@@ -2402,6 +2426,14 @@ class ShaderInfo:
                     "uniforms": [["color", color]],
                 }
             )
+            text = {}
+            if activities[axis]:
+                # Picked along its ring, 0.3 round the point as the shader draws it, which hovered highlights whole.
+                ring = [location + 0.3 * (np.cos(a) * d1 + np.sin(a) * d2) for a in np.linspace(0, 2 * np.pi, 17)]
+                pickable = {"tail": ring[0], "tip": ring[1], "segments": list(zip(ring[:-1], ring[1:]))}
+                pickable |= {"activity": activities[axis], "info": len(self.info) - 1, "anywhere": True}
+                self.pickables.append(pickable | {"focus": "moment"})
+                text = {"pickable": len(self.pickables) - 1, "focus": "moment", "part": "arrow"}
             if axis == 1:  # About Y.
                 self.add_report_moment_arc(location, direction, d2, moment, size, color)
             decimals = tool.Structural.get_structural_props().force_decimals
@@ -2411,6 +2443,7 @@ class ShaderInfo:
                     "text": f"{moment:.{decimals}f} {self.moment_unit}{suffix}",
                     "color": color,
                 }
+                | text
             )
 
     def add_report_moment_arc(

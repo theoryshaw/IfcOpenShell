@@ -121,6 +121,10 @@ A couple, a moment applied as a load, is entered with **Moment** in the force di
 on its own. It is the same about any point, so it is counted as it is in every moment taken:
 
 - In the viewport, it is labelled at its point and marked **(applied)** in the moment drawing.
+- Its symbol at the point is drawn in the colour of the force it was applied with, when that force is
+  drawn on its own. Hover over it or its value and click to edit its load, the moment ready to type
+  over. Couples from two or more loads at one point are drawn as their sum, in the axis colour, and are
+  not clickable.
 - It is a term of ΣM in the drawing and in reports.
 - A point's resultant names it, as **R = 10.00 kip … with a couple M = −50.00 kip.ft (clockwise)**.
 

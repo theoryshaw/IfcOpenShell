@@ -963,12 +963,13 @@ class Loader(bonsai.core.tool.Loader):
 
     @classmethod
     def guess_false_origin(cls, ifc_file: ifcopenshell.file) -> None:
-        project = ifc_file.by_type("IfcProject")[0]
         far_elements = []
-        for ifc_class in ("IfcSite", "IfcBuilding"):
-            element = cls.find_decomposed_ifc_class(project, ifc_class)
-            if element and cls.is_element_far_away(element):
-                far_elements.append(element)
+        # A malformed file without a project cannot be walked spatially (#7350): geometry alone decides.
+        if projects := ifc_file.by_type("IfcProject"):
+            for ifc_class in ("IfcSite", "IfcBuilding"):
+                element = cls.find_decomposed_ifc_class(projects[0], ifc_class)
+                if element and cls.is_element_far_away(element):
+                    far_elements.append(element)
 
         # Geometry decides where the false origin goes. Near geometry needs none,
         # wherever the site is. Without geometry, a far site, then a far building.

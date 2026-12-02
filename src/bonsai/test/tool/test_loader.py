@@ -646,6 +646,11 @@ class TestGuessFalseOrigin(NewFile):
         ifcopenshell.api.geometry.edit_object_placement(ifc, product=wall, matrix=matrix)
         return wall
 
+    def test_a_file_without_a_project_does_not_raise(self):
+        self.create_file()  # for the loader settings
+        subject.guess_false_origin(ifcopenshell.file(schema="IFC4"))
+        subject.guess_false_origin(ifcopenshell.file(schema="IFC2X3"))
+
     def test_far_geometry_decides_the_false_origin_before_a_far_site(self):
         ifc = self.create_file()
         self.add_spatial(ifc, "IfcSite", ifc.by_type("IfcProject")[0], 5000)

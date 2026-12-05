@@ -300,11 +300,10 @@ def pick_load_to_apply(pickable: dict) -> tuple[bool, str]:
     load = tool.Ifc.get().by_id(pickable["activity"]).AppliedLoad
     if not load:
         return False, "That applied load has no load definition"
-    if not load.Name:
-        return False, "The picker lists named loads only: name the load first"
+    name = load.Name or f"Unnamed #{load.id()}"
     if not tool.Structural.set_load_picker(load):
-        return False, f"{load.Name} is a {load.is_a()}, which the selected items cannot take"
-    return True, f"Picked {load.Name}"
+        return False, f"{name} is a {load.is_a()}, which the selected items cannot take"
+    return True, f"Picked {name}"
 
 
 class PickAppliedLoad(bpy.types.Operator):
@@ -1063,16 +1062,15 @@ class EditStructuralLoadCase(bpy.types.Operator, tool.Ifc.Operator):
     def _execute(self, context):
         props = tool.Structural.get_structural_props()
         attributes = bonsai.bim.helper.export_attributes(props.load_case_attributes)
-        if props.load_case_has_self_weight:
-            attributes["SelfWeightCoefficients"] = list(props.load_case_self_weight)
-        else:
-            attributes["SelfWeightCoefficients"] = None
         self.file = tool.Ifc.get()
-        ifcopenshell.api.structural.edit_structural_load_case(
-            self.file,
-            load_case=self.file.by_id(props.active_load_case_id),
-            attributes=attributes,
-        )
+        load_case = self.file.by_id(props.active_load_case_id)
+        # Only an IfcStructuralLoadCase has self-weight, not a load group typed LOAD_CASE.
+        if load_case.is_a("IfcStructuralLoadCase"):
+            if props.load_case_has_self_weight:
+                attributes["SelfWeightCoefficients"] = list(props.load_case_self_weight)
+            else:
+                attributes["SelfWeightCoefficients"] = None
+        ifcopenshell.api.structural.edit_structural_load_case(self.file, load_case=load_case, attributes=attributes)
         bpy.ops.bim.disable_editing_structural_load_case()
         return {"FINISHED"}
 
@@ -1354,11 +1352,11 @@ class AddStructuralActivity(bpy.types.Operator, tool.Ifc.Operator):
 
     def _execute(self, context):
         self.props = tool.Structural.get_structural_props()
-        if not self.props.applicable_structural_loads:
+        if not (load_id := StructuralLoadCasesData.chosen_load_id(self.props)):
             self.report({"ERROR"}, "No structural load of the chosen type to apply.")
             return {"CANCELLED"}
         self.file = tool.Ifc.get()
-        load = self.file.by_id(int(self.props.applicable_structural_loads))
+        load = self.file.by_id(load_id)
         group = self.file.by_id(self.load_group)
         # The selected items that can take the load and don't have it here already, as the button says.
         targets = tool.Structural.get_load_targets(context.selected_objects, load, group)
@@ -1473,7 +1471,7 @@ _NUMBER = r"-?[\d.]+(?:e[-+]?\d+)?"
 # made before primed it, as Q4′.
 _DIRECTION = r"(?: (Q[1-8](?:′| \(x′z′\))?|(?:up|down)-(?:left|right)))?"
 # A force given in a member's own axes is marked so.
-_LOCAL = r"(?: local)?"
+_LOCAL = r"(?: local| projected)?"
 DEFAULT_LOAD_NAME = re.compile(
     rf"^(?:{_NUMBER} \S+ at {_NUMBER} deg{_DIRECTION}{_LOCAL}|{_NUMBER} \S+ at {_NUMBER}:{_NUMBER}{_DIRECTION}{_LOCAL}"
     rf"|(?:[XYZ] {_NUMBER}(?:, [XYZ] {_NUMBER})*|0) \S+{_LOCAL})$"
@@ -1614,6 +1612,17 @@ def update_acts_as(self: "StructuralForceInput", context: bpy.types.Context) -> 
     update_force_inputs(self, context)
 
 
+def can_be_projected(category: Union[str, None]) -> bool:
+    """Whether a force on this kind of item can be given per projected length or area: a line load's, on a curve
+    member, or an area load's, on a surface member"""
+    return category in ("IfcStructuralCurveMember", "IfcStructuralSurfaceMember")
+
+
+def is_projected(props: "StructuralForceInput", category: Union[str, None]) -> bool:
+    """Whether the force in a dialog is given per projected length or area. IFC allows it only in global axes."""
+    return can_be_projected(category) and props.axes == "GLOBAL_COORDS" and props.projected
+
+
 def get_load_unit_symbol(category: str) -> str:
     ifc_file = tool.Ifc.get()
     unit_type = {"IfcStructuralCurveMember": "LINEARFORCEUNIT", "IfcStructuralSurfaceMember": "PLANARFORCEUNIT"}.get(
@@ -1636,13 +1645,13 @@ def get_load_unit_symbol(category: str) -> str:
 def get_default_load_name(props: "StructuralForceInput", category: str) -> str:
     unit = get_load_unit_symbol(category)
     direction = get_direction_suffix(props.direction, is_on_axes(props))
-    local = " local" if is_local(props, category) else ""
+    suffix = " local" if is_local(props, category) else " projected" if is_projected(props, category) else ""
     if props.input_mode == "ANGLE":
-        return f"{props.magnitude:g} {unit} at {props.angle:g} deg{direction}{local}"
+        return f"{props.magnitude:g} {unit} at {props.angle:g} deg{direction}{suffix}"
     elif props.input_mode == "SLOPE":
-        return f"{props.magnitude:g} {unit} at {props.rise:g}:{props.run:g}{direction}{local}"
+        return f"{props.magnitude:g} {unit} at {props.rise:g}:{props.run:g}{direction}{suffix}"
     values = [f"{axis} {value:g}" for axis, value in zip("XYZ", get_force_components(props)) if value]
-    return f"{', '.join(values) or '0'} {unit}{local}"
+    return f"{', '.join(values) or '0'} {unit}{suffix}"
 
 
 def get_load_attributes(
@@ -2287,6 +2296,13 @@ class StructuralForceInput(get_direction_input("the force", update_force_inputs,
     given_value: bpy.props.FloatProperty(
         name="Component", description="The size of the known component", update=update_force_inputs
     )
+    projected: bpy.props.BoolProperty(
+        name="Per Projected Length",
+        description="Give the load per length or area of the member projected across its direction, as snow on a "
+        "rafter or a pitched roof is given per horizontal length or plan area, instead of per true length or area "
+        "of the member. Global axes only",
+        update=update_force_inputs,
+    )
     x: bpy.props.FloatProperty(name="X", update=update_force_inputs)
     y: bpy.props.FloatProperty(name="Y", update=update_force_inputs)
     z: bpy.props.FloatProperty(name="Z", update=update_force_inputs)
@@ -2402,6 +2418,9 @@ class StructuralForceInput(get_direction_input("the force", update_force_inputs,
             layout.row().prop(self, "axes", expand=True)
             if self.axes == "LOCAL_COORDS" and category == "IfcStructuralSurfaceMember":
                 layout.label(text="Z is normal to the surface", icon="ORIENTATION_NORMAL")
+        if can_be_projected(category) and self.axes == "GLOBAL_COORDS":
+            text = "Per Projected Area" if category == "IfcStructuralSurfaceMember" else "Per Projected Length"
+            layout.prop(self, "projected", text=text)
         layout.row().prop(self, "input_mode", expand=True)
         if self.force_point and category == "IfcStructuralPointConnection":
             layout.prop(self, "toward_point")
@@ -2453,6 +2472,25 @@ class StructuralForceInput(get_direction_input("the force", update_force_inputs,
             draw_with_lock(layout, self, ("moment",), focus=getattr(self, "focus", ""), texts=texts)
         if show_name:
             layout.prop(self, "load_name")
+
+    def get_projected_or_true(self, category: str) -> Union[str, None]:
+        """The ProjectedOrTrue of the activities applying the force, or None for a load that has none"""
+        if not can_be_projected(category):
+            return None
+        return "PROJECTED_LENGTH" if is_projected(self, category) else "TRUE_LENGTH"
+
+    def get_activity_attributes(self, activity: ifcopenshell.entity_instance, category: str) -> dict[str, str]:
+        """The axes and ProjectedOrTrue of the dialog that an activity applying the force does not have yet. Per true
+        length or area is how an activity without a ProjectedOrTrue is read, so it is given one only in place of
+        PROJECTED_LENGTH: activities that never had one keep none."""
+        attributes = {}
+        if activity.GlobalOrLocal != (global_or_local := self.get_global_or_local(category)):
+            attributes["GlobalOrLocal"] = global_or_local
+        if projected_or_true := self.get_projected_or_true(category):
+            current = getattr(activity, "ProjectedOrTrue", None)
+            if current != projected_or_true and not (projected_or_true == "TRUE_LENGTH" and current is None):
+                attributes["ProjectedOrTrue"] = projected_or_true
+        return attributes
 
     def get_load_name(self, category: str) -> str:
         return self.load_name or self.get_default_load_name(category)
@@ -2586,6 +2624,8 @@ class ApplyStructuralLoad(bpy.types.Operator, tool.Ifc.Operator, StructuralForce
                 applied_load=load,
                 structural_member=element,
                 global_or_local=self.get_global_or_local(category),
+                # Per true length or area is how one without is read.
+                projected_or_true="PROJECTED_LENGTH" if is_projected(self, category) else None,
             )
             for element in elements
         ]
@@ -2914,14 +2954,11 @@ class EditStructuralLoadValues(
     def invoke(self, context, event):
         load = self.get_load()
         if not (category := get_load_category(load)):
-            # Only forces have a dialog; other loads use the attribute editor of the Structural Loads panel.
-            bpy.ops.bim.load_structural_loads()
-            bpy.ops.bim.enable_editing_structural_load(structural_load=load.id())
-            self.report({"INFO"}, f"Editing {load.Name or 'Unnamed'} in the Structural Loads panel")
-            return {"FINISHED"}
+            return self.edit_in_loads_panel(load)
         self.load_category = category
         users = self.get_users()
         self.axes = "LOCAL_COORDS" if users and users[0].GlobalOrLocal == "LOCAL_COORDS" else "GLOBAL_COORDS"
+        self.projected = bool(users) and ifcopenshell.util.structural.is_projected(users[0])
         _, _, force_attributes, moment_attributes = APPLY_LOAD_CLASSES[category]
         # In Blender's axes, as the force is drawn, whatever axes its model gives it in.
         values = tool.Structural.to_blender_axes(
@@ -3032,6 +3069,13 @@ class EditStructuralLoadValues(
         tolerance = 1e-4 * math.hypot(x, z)
         return math.isclose(fx, x, abs_tol=tolerance) and math.isclose(fz, z, abs_tol=tolerance)
 
+    def edit_in_loads_panel(self, load: ifcopenshell.entity_instance) -> set[str]:
+        """Only forces have a dialog; other loads use the attribute editor of the Load Definitions panel"""
+        bpy.ops.bim.load_structural_loads()
+        bpy.ops.bim.enable_editing_structural_load(structural_load=load.id())
+        self.report({"INFO"}, f"Editing {load.Name or 'Unnamed'} in the Load Definitions panel")
+        return {"FINISHED"}
+
     def get_users(self) -> list[ifcopenshell.entity_instance]:
         """The applied loads that use the load"""
         return [i for i in tool.Ifc.get().get_inverse(self.get_load()) if i.is_a("IfcStructuralActivity")]
@@ -3086,6 +3130,11 @@ class EditStructuralLoadValues(
             layout.label(text="Y and moments out of the X-Z plane will be set to zero", icon="ERROR")
         if has_local_axes(category) and len({u.GlobalOrLocal for u in users}) > 1:
             layout.label(text="Its applied loads use different axes: all will use these", icon="ERROR")
+        if can_be_projected(category) and len({ifcopenshell.util.structural.is_projected(u) for u in users}) > 1:
+            layout.label(
+                text="Only some of its applied loads are per projected length or area: all will be alike",
+                icon="ERROR",
+            )
 
     def draw_location_inputs(self, layout: bpy.types.UILayout) -> None:
         """Where the force acts, from A, in the input modes the force is entered in"""
@@ -3127,15 +3176,13 @@ class EditStructuralLoadValues(
     def _execute(self, context):
         ShaderInfo.preview = {}  # The edit below refreshes the shown loads.
         load = self.get_load()
-        category = get_load_category(load)
+        if not (category := get_load_category(load)):
+            return self.edit_in_loads_panel(load)  # Run without its dialog, as from a script.
         ifc_file = tool.Ifc.get()
         # The axes first: they decide whether the model's axes apply to the values.
-        global_or_local = self.get_global_or_local(category)
         for activity in self.get_users():
-            if activity.GlobalOrLocal != global_or_local:
-                ifcopenshell.api.attribute.edit_attributes(
-                    ifc_file, product=activity, attributes={"GlobalOrLocal": global_or_local}
-                )
+            if attributes := self.get_activity_attributes(activity, category):
+                ifcopenshell.api.structural.edit_structural_activity(ifc_file, activity=activity, attributes=attributes)
         attributes = self.get_load_attributes(category, load)
         attributes["Name"] = self.get_load_name(category)
         ifcopenshell.api.structural.edit_structural_load(ifc_file, structural_load=load, attributes=attributes)

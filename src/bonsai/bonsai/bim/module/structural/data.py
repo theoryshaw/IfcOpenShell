@@ -484,8 +484,10 @@ class StructuralLoadCasesData:
                 {
                     "id": load_case.id(),
                     "name": load_case.Name or "Unnamed",
-                    "self_weight": tuple(load_case.SelfWeightCoefficients)
-                    if load_case.SelfWeightCoefficients
+                    # Only an IfcStructuralLoadCase has self-weight, not a load group typed LOAD_CASE.
+                    "has_self_weight_attribute": load_case.is_a("IfcStructuralLoadCase"),
+                    "self_weight": tuple(coefficients)
+                    if (coefficients := getattr(load_case, "SelfWeightCoefficients", None))
                     else None,
                     "load_groups": load_groups,
                     "activities": activities,
@@ -525,10 +527,23 @@ class StructuralLoadCasesData:
         props = tool.Structural.get_structural_props()
         results = []
         for load in tool.Ifc.get().by_type("IfcStructuralLoad"):
-            if not load.Name or not load.is_a(props.applicable_structural_load_types):
+            if not load.is_a(props.applicable_structural_load_types):
                 continue
-            results.append((str(load.id()), load.Name or "Unnamed", ""))
+            # Some files, such as RFEM 6 exports, name none of their loads: tell them apart by their id.
+            results.append((str(load.id()), load.Name or f"Unnamed #{load.id()}", ""))
         return results
+
+    @classmethod
+    def chosen_load_id(cls, props) -> Union[int, None]:
+        """The id of the load chosen in the applicable loads picker, if it offers any
+
+        The picker is not read when it offers nothing, as Blender warns on every read of an enum with no items.
+        """
+        if not cls.is_loaded:
+            cls.load()
+        if not cls.data["applicable_structural_loads"] or not props.applicable_structural_loads:
+            return None
+        return int(props.applicable_structural_loads)
 
 
 class StructuralLoadCombinationsData:
@@ -572,6 +587,7 @@ class StructuralLoadsData:
             "load_classes": cls.load_classes(),
             "structural_load_types": cls.structural_load_types(),
             "moved_from": cls.moved_from(),
+            "configurations": cls.configurations(),
         }
         cls.is_loaded = True
 
@@ -593,6 +609,40 @@ class StructuralLoadsData:
                 if (name := source.Name or "Unnamed") not in names:
                     names.append(name)
         return {load: ", ".join(names) for load, names in sources.items()}
+
+    @classmethod
+    def configurations(cls) -> dict[int, list[dict]]:
+        """The loads of each load configuration, with where each is and its values
+
+        The attribute editor shows only a configuration's Name, as its Values and Locations are lists.
+        """
+        ifc_file = tool.Ifc.get()
+        length_unit = ifcopenshell.util.unit.get_project_unit(ifc_file, "LENGTHUNIT")
+        length = ifcopenshell.util.unit.get_unit_symbol(length_unit) if length_unit else "m"
+        results = {}
+        for configuration in ifc_file.by_type("IfcStructuralLoadConfiguration"):
+            locations = configuration.Locations or ()
+            parts = []
+            for i, load in enumerate(configuration.Values):
+                location = None
+                if i < len(locations):
+                    location = ", ".join(f"{v:g}" for v in locations[i]) + f" {length}"
+                values = [
+                    f"{name} {value:g}"
+                    for name, value in load.get_info(include_identifier=False, recursive=False).items()
+                    if isinstance(value, float) and value
+                ]
+                parts.append(
+                    {
+                        "id": load.id(),
+                        "name": load.Name,
+                        "ifc_class": load.is_a(),
+                        "location": location,
+                        "values": ", ".join(values) if values else "No values",
+                    }
+                )
+            results[configuration.id()] = parts
+        return results
 
     @classmethod
     def structural_load_types(cls):

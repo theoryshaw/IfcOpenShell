@@ -308,7 +308,8 @@ class LoadsDecorator(tool.Blender.ViewportDecorator):
         for pickable in cls.pickables:
             if pickable.get("label_only") or not cls.is_visible(cls.shader_info[pickable["info"]]):
                 continue
-            # An arrow is one segment; a drawing of several lines, as a moment's, is picked along any of them.
+            # An arrow is one segment; a drawing of several lines, as a moment's or a line or area load's outline,
+            # is picked along any of them.
             for start, end in pickable.get("segments") or [(pickable["tail"], pickable["tip"])]:
                 tail = location_3d_to_region_2d(region, rv3d, Vector(start))
                 tip = location_3d_to_region_2d(region, rv3d, Vector(end))

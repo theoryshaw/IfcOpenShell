@@ -37,7 +37,7 @@ Getting started
 2. Select a point and click **Apply Structural Load** (the **+** in the **Applied Loads** panel of its
    object properties). If there is no analysis model or load case yet, one is made for you.
 3. Turn on **Show Loads** in the **Show Loads** panel to see the loads in the viewport.
-4. Click a load's arrow to edit it, or its value to type over it.
+4. Click a load's arrow, or the edge of a line or area load, to edit it, or its value to type over it.
 5. To take moments, choose a point under **Moments About** while editing the load case.
 6. Click **Export Calculations** to write the report.
 

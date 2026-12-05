@@ -132,6 +132,10 @@ Editing loads
 
 - Click a load's arrow in the viewport to open **Edit Structural Load**. Click its value to open the
   dialog with the magnitude ready to type over. The dialog opens beside the loads, not over them.
+- A line load opens the same way, clicked along the edge of its drawing, where its values are, so that
+  clicking the member still selects it; an area load, clicked along the edge of its drawing, when it is
+  the surface's only load. A drawing of several loads added together is no one load's, and can't be
+  clicked.
 - Or click the pencil beside it in an **Applied Loads** list.
 
 The dialog reopens the force the way it was entered, by components, angle or slope. Edits are

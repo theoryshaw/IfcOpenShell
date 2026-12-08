@@ -2729,6 +2729,9 @@ class OverrideModeSetObject(bpy.types.Operator, tool.Ifc.Operator):
         if changed_objs or is_extruded:
             tool.Geometry.reload_representation(tool.Geometry.get_geometry_props().representation_obj)
 
+        if changed_objs or is_extruded or is_moved:
+            self._sync_mirrored_type_items()
+
         for obj in objs:
             if obj not in failed_objs:
                 self.clear_profile_edit(obj)
@@ -3023,32 +3026,48 @@ class OverrideModeSetObject(bpy.types.Operator, tool.Ifc.Operator):
             if reload:
                 tool.Geometry.reload_representation(props.representation_obj)
 
-        # apply changes to mirrored object, if it exists
-        if props.representation_obj and (representation_elem := tool.Ifc.get_entity(props.representation_obj)):
-            type_elem = ifcopenshell.util.element.get_type(representation_elem)
-            if type_elem and (mirrored_type := tool.Blender.Modifier.has_mirrored_type(type_elem)) and tool.Blender.Modifier.has_mirrored_type(mirrored_type) == type_elem:
-                # object has a valid (non-stale) mirror pair, update it as well
-                for repr_map, mirrored_repr_map in zip(
-                    type_elem.RepresentationMaps, mirrored_type.RepresentationMaps
-                ):
-                    new_items = []
-                    for item in repr_map.MappedRepresentation.Items:
-                        new_mirrored_repr = ifcopenshell.util.element.copy_deep(tool.Ifc.get(), item)
-                        builder = ifcopenshell.util.shape_builder.ShapeBuilder(tool.Ifc.get())
-                        builder.mirror(new_mirrored_repr, (1, 0), create_copy=False)
-                        new_items.append(new_mirrored_repr)
-
-                    old_items = mirrored_repr_map.MappedRepresentation.Items
-                    ifc_file = tool.Ifc.get()
-                    for new_item, old_item in zip(new_items, old_items):
-                        for styled in ifc_file.get_inverse(old_item):
-                            if styled.is_a("IfcStyledItem"):
-                                styled.Item = new_item
-                    mirrored_repr_map.MappedRepresentation.Items = new_items
-                    for old_item in old_items:
-                        ifcopenshell.util.element.remove_deep2(ifc_file, old_item)
-
-                tool.Geometry.reload_representation(tool.Ifc.get_object(mirrored_type))
+    def _sync_mirrored_type_items(self) -> None:
+        """If the type being edited has a valid mirror pair, copy its current items (mirrored) to that pair."""
+        props = tool.Geometry.get_geometry_props()
+        if not props.representation_obj:
+            return
+        representation_elem = tool.Ifc.get_entity(props.representation_obj)
+        if not representation_elem:
+            return
+        type_elem = ifcopenshell.util.element.get_type(representation_elem)
+        if not type_elem:
+            return
+        mirrored_type = tool.Blender.Modifier.has_mirrored_type(type_elem)
+        if not mirrored_type or tool.Blender.Modifier.has_mirrored_type(mirrored_type) != type_elem:
+            return
+        ifc_file = tool.Ifc.get()
+        for repr_map, mirrored_repr_map in zip(type_elem.RepresentationMaps, mirrored_type.RepresentationMaps):
+            new_items = []
+            for item in repr_map.MappedRepresentation.Items:
+                new_mirrored_repr = ifcopenshell.util.element.copy_deep(ifc_file, item)
+                builder = ifcopenshell.util.shape_builder.ShapeBuilder(ifc_file)
+                builder.mirror(new_mirrored_repr, (1, 0), create_copy=False)
+                new_items.append(new_mirrored_repr)
+            old_items = mirrored_repr_map.MappedRepresentation.Items
+            for new_item, old_item in zip(new_items, old_items):
+                for styled in ifc_file.get_inverse(old_item):
+                    if styled.is_a("IfcStyledItem"):
+                        styled.Item = new_item
+            mirrored_repr_map.MappedRepresentation.Items = new_items
+            for old_item in old_items:
+                ifcopenshell.util.element.remove_deep2(ifc_file, old_item)
+        # Reload via the type object; fall back to any occurrence if the type has no Blender object
+        mirrored_obj = tool.Ifc.get_object(mirrored_type)
+        if not mirrored_obj or not tool.Geometry.get_active_representation(mirrored_obj):
+            for element in ifcopenshell.util.element.get_elements_by_representation(
+                ifc_file, mirrored_type.RepresentationMaps[0].MappedRepresentation
+            ):
+                candidate = tool.Ifc.get_object(element)
+                if candidate and tool.Geometry.get_active_representation(candidate):
+                    mirrored_obj = candidate
+                    break
+        if mirrored_obj:
+            tool.Geometry.reload_representation(mirrored_obj)
 
     def enable_edit_mode(self, context):
         if tool.Blender.toggle_edit_mode(context) == {"CANCELLED"}:

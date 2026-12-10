@@ -18,7 +18,8 @@
 
 import math
 import re
-from collections.abc import Iterable
+import traceback
+from collections.abc import Callable, Iterable
 from math import sin
 from typing import Literal, TypedDict, Union
 
@@ -85,6 +86,9 @@ ProcessedLoad = TypedDict(
         "discrete loads": list[list[DiscreteConfigItem]],
     },
 )
+
+
+PLANAR_LOAD_COLOR = (0.2, 0.0, 1.0, 1.0)
 
 
 def box_crosses_segments(
@@ -191,6 +195,19 @@ class ShaderInfo:
     # Whether applied loads push, as Edit Load has them while it previews their loads, by applied load id.
     preview_push: dict[int, bool] = {}
 
+    # Other add-ons drawing the forces at a point their own way, such as added by the parallelogram law. Each is
+    # called as drawer(builder, forces, activities, location, axes, scale, size), after forces of no size are left
+    # out, for point loads and for the resultants of line loads alike:
+    #   forces: the X, Y and Z components of each force in Blender's axes, as numpy arrays;
+    #   activities: the id of the applied load each force is, or 0, to pass to add_force_arrow so it can be picked;
+    #   location: the point; axes: a matrix whose columns are the X, Y and Z axes shown, global or the item's own;
+    #   scale: Blender length per unit of force; size: the longest arrow's length, which heads and dashes suit.
+    # One that returns True has drawn them, and Bonsai draws nothing more there. One that raises is reported, what
+    # it drew is taken away, and the next drawer, or Bonsai, draws them instead. Of the builder, a drawer may use
+    # add_force_arrow, add_dashed_line, get_label_side, force_unit, and text_info, a list of labels each a dict of
+    # "position", "text", "color" and "away", the direction the label keeps to from its position.
+    point_force_drawers: list[Callable[..., bool]] = []
+
     def __init__(
         self,
         load_group: Union[ifcopenshell.entity_instance, None] = None,
@@ -208,6 +225,7 @@ class ShaderInfo:
         self.also_shown = also_shown
         self.only_load = only_load
         self.skip_items = skip_items or set()
+
         self.is_empty = True
         self.shader = DecorationShader()
         self.curve_members: dict[str, MemberInfo] = {}
@@ -532,12 +550,12 @@ class ShaderInfo:
     def get_planar_loads(self) -> None:
         """get the necessary information to render the planar load representation in 3D and its text information"""
 
-        list_of_surfaces = self.surface_members
         shader = self.shader.new("PLANAR LOAD")
-        maximum = 0
-        for value in list_of_surfaces.values():
+        props = tool.Structural.get_structural_props()
+        reference_frame = props.reference_frame
+        loaded = []
+        for value in self.surface_members.values():
             surf = value["member"]
-            self.tag_new_entries(tool.Ifc.get_object(surf))
             activity_list = value["activities"]
             if len(activity_list) == 0:
                 continue
@@ -545,12 +563,13 @@ class ShaderInfo:
             # Loads all per projected area are drawn as given, and labelled so; others are added per true area.
             projected = all(ifcopenshell.util.structural.is_projected(a) for a, _ in activity_list)
             values = self.get_planar_loads_values(activity_list, rotation, per_true_area=not projected)
-            if maximum == 0:
-                maximum = max([abs(float(i)) for i in values])
-                if maximum == 0:
-                    continue
-            props = tool.Structural.get_structural_props()
-            reference_frame = props.reference_frame
+            # A leftover such as RFEM's 1.9e-308 has no length (its square underflows): it is not a load to draw.
+            if np.linalg.norm(values):
+                loaded.append((surf, activity_list, rotation, projected, values))
+        # One scale for every surface, so that their loads compare.
+        maximum = max((float(np.max(np.abs(values))) for *_, values in loaded), default=0.0)
+        for surf, activity_list, rotation, projected, values in loaded:
+            self.tag_new_entries(tool.Ifc.get_object(surf))
             orientation = np.eye(3)
             if reference_frame == "LOCAL_COORDS":
                 orientation = rotation
@@ -591,7 +610,8 @@ class ShaderInfo:
             self.text_info.append(
                 {
                     "position": mat @ center - Vector((orientation @ values) * 0.2 / maximum),
-                    "text": f"{values[2]:.5f} {self.planar_force_unit}{' projected' if projected else ''}",
+                    "text": self.get_planar_load_label(values, props.force_decimals, projected),
+                    "color": PLANAR_LOAD_COLOR,
                 }
             )
 
@@ -600,12 +620,23 @@ class ShaderInfo:
                     "shader": shader,
                     "args": {"position": positions, "coord": coord},
                     "indices": indices,
-                    "uniforms": [["color", (0.2, 0, 1, 1)], ["spacing", 0.2]],
+                    "uniforms": [["color", PLANAR_LOAD_COLOR], ["spacing", 0.2]],
                 }
             )
             # The drawing is of the loads' sum, so it can be clicked to edit a load only when it is of one.
             if len(activity_list) == 1:
                 self.add_load_pickable(activity_list[0][0], outline)
+
+    def get_planar_load_label(self, values: np.ndarray, decimals: int, projected: bool = False) -> str:
+        """An area load's components in the reference frame shown, each named by its axis.
+
+        Only the components that show at the decimals chosen are given, or the largest to two significant figures if
+        none does. A load normal to a wall is horizontal, so a label of Z alone read 0 in global axes."""
+        parts = [f"{axis} {v:.{decimals}f}" for axis, v in zip("XYZ", values) if round(float(v), decimals) != 0]
+        if not parts:
+            i = int(np.argmax(np.abs(values)))
+            parts = [f"{'XYZ'[i]} {values[i]:.2g}"]
+        return f"{', '.join(parts)} {self.planar_force_unit}{' projected' if projected else ''}"
 
     def get_planar_loads_values(
         self,
@@ -1493,6 +1524,15 @@ class ShaderInfo:
 
         # Components lie on the axes, so they get no angle.
         axes = rotation if props.reference_frame == "LOCAL_COORDS" else np.eye(3)
+        for drawer in self.point_force_drawers:
+            drawn = len(self.info), len(self.text_info), len(self.pickables)
+            try:
+                if drawer(self, forces, activities, location, axes, scale, size):
+                    return
+            except Exception:
+                # An add-on's error is its own: what it drew is taken away, and the loads are drawn without it.
+                traceback.print_exc()
+                del self.info[drawn[0] :], self.text_info[drawn[1] :], self.pickables[drawn[2] :]
         values = axes.T @ resultant
         axis_colors = [(1, 0, 0, 1), (0, 1, 0, 1), (0, 0, 1, 1)]
         components = [
@@ -1500,7 +1540,8 @@ class ShaderInfo:
         ]
         colors = [(0.3, 0.8, 1, 1), (1, 0.4, 0.8, 1), (1, 0.9, 0.3, 1), (0.5, 1, 0.5, 1)]
 
-        mode = props.force_display
+        # A choice since removed, saved in a .blend, reads as none: drawn as the default.
+        mode = props.force_display or "BOTH"
         if mode in ("PARALLELOGRAM", "TIP_TO_TAIL"):
             # A single force has nothing to add to, so show it resolved into its components instead:
             # they are the legs of its parallelogram, and it is the diagonal.

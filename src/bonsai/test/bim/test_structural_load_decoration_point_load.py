@@ -144,6 +144,52 @@ class TestPointForcesArePickable(NewIfc):
         assert sorted(p["activity"] for p in info.pickables if p["activity"]) == ids
         assert [sorted(p["activities"]) for p in info.pickables if "activities" in p] == [ids]
 
+    def test_a_drawer_draws_each_force_its_own_way_picking_its_own_load(self):
+        _, activities = self.apply_forces((300.0, 400.0), (-200.0, 0.0))
+        calls = []
+
+        # As an add-on might: each force from the point, with its applied load to pick it by.
+        def drawer(builder, forces, activity_ids, location, axes, scale, size):
+            calls.append((len(forces), list(activity_ids)))
+            for force, activity in zip(forces, activity_ids):
+                tip = location + force * scale
+                builder.add_force_arrow(location, tip, (1, 1, 1, 1), builder.force_unit, size, activity=activity)
+            return True
+
+        with mock.patch.object(ShaderInfo, "point_force_drawers", [drawer]):
+            info = self.draw()
+        assert calls == [(2, [a.id() for a in activities])]
+        assert sorted(p["activity"] for p in info.pickables) == sorted(a.id() for a in activities)
+        assert len(info.info) == 2  # Bonsai drew nothing more: no components, no resultant.
+
+    def test_a_drawer_that_declines_leaves_bonsais_drawing(self):
+        self.apply_forces((300.0, 400.0), (-200.0, 0.0))
+        tool.Structural.get_structural_props().force_display = "BOTH"
+        drawn = len(self.draw().info)
+        with mock.patch.object(ShaderInfo, "point_force_drawers", [lambda *args: False]):
+            assert len(self.draw().info) == drawn
+
+    def test_a_drawer_that_fails_leaves_bonsais_drawing(self):
+        self.apply_forces((300.0, 400.0), (-200.0, 0.0))
+        tool.Structural.get_structural_props().force_display = "BOTH"
+        drawn = len(self.draw().info)
+
+        def drawer(builder, forces, activity_ids, location, axes, scale, size):
+            builder.add_force_arrow(location, location + forces[0] * scale, (1, 1, 1, 1), "", size)
+            raise ValueError("An add-on's bug")
+
+        with mock.patch.object(ShaderInfo, "point_force_drawers", [drawer]):
+            assert len(self.draw().info) == drawn  # Without the arrow it drew before failing.
+
+    def test_a_removed_display_choice_draws_as_both(self):
+        self.apply_forces((300.0, 400.0), (-200.0, 0.0))
+        props = tool.Structural.get_structural_props()
+        props.force_display = "BOTH"
+        drawn = len(self.draw().info)
+        props["force_display"] = 9  # As a .blend saved with a choice since removed holds it, matching none.
+        assert props.force_display == ""
+        assert len(self.draw().info) == drawn
+
     def test_the_components_of_a_resultant_of_several_forces_are_not_pickable(self):
         self.apply_forces((300.0, 400.0), (-200.0, 0.0))
         tool.Structural.get_structural_props().force_display = "BOTH"

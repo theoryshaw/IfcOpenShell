@@ -188,6 +188,30 @@ class CreateProject(bpy.types.Operator):
         IfcStore.file = data["file"]
 
 
+def load_library_file(filepath: str, target_schema_identifier: str) -> ifcopenshell.file:
+    """Open a project library, migrating it to the project's schema if needed.
+
+    Appending assets requires the library and the project to share a schema.
+    When they differ (e.g. a default IFC4 library loaded into an IFC4X3
+    project, or between IFC4X3 sub-versions), the library is migrated once here
+    at load time and the migrated copy is what gets cached and browsed, so
+    appending individual elements later never repeats the migration. See issue
+    #4766.
+
+    :raises RuntimeError: If the library cannot be migrated to the target
+        schema (the "Migrate" recipe reports the entities that could not be
+        translated).
+    """
+    library_file = ifcopenshell.open(filepath)
+    if library_file.schema_identifier == target_schema_identifier:
+        return library_file
+    import ifcpatch
+
+    migrated = ifcpatch.execute({"file": library_file, "recipe": "Migrate", "arguments": [target_schema_identifier]})
+    assert isinstance(migrated, ifcopenshell.file)
+    return migrated
+
+
 class SelectLibraryFile(bpy.types.Operator, IFCFileSelector, ImportHelper):
     bl_idname = "bim.select_library_file"
     bl_label = "Select Library File"
@@ -264,14 +288,16 @@ class SelectLibraryFile(bpy.types.Operator, IFCFileSelector, ImportHelper):
         ifc_file = tool.Ifc.get()
         library_files: dict[str, ifcopenshell.file] = {}
         for filepath in filepaths:
-            library_file = ifcopenshell.open(filepath)
-            if library_file.schema_identifier != ifc_file.schema_identifier:
+            try:
+                # Migrate the library to the project schema if they differ, once,
+                # here at load time (see issue #4766).
+                library_files[filepath] = load_library_file(filepath, ifc_file.schema_identifier)
+            except Exception as e:
                 self.report(
                     {"ERROR"},
-                    f"Schema of library file {os.path.basename(filepath)} ({library_file.schema_identifier}) is not compatible with the current IFC file ({ifc_file.schema_identifier}).",
+                    f"Could not load library file {os.path.basename(filepath)} into schema {ifc_file.schema_identifier}: {e}",
                 )
                 return {"CANCELLED"}
-            library_files[filepath] = library_file
 
         IfcStore.library_files = library_files
         IfcStore.library_path = filepaths[0]
@@ -294,7 +320,8 @@ class SelectLibraryFile(bpy.types.Operator, IFCFileSelector, ImportHelper):
         return {"FINISHED"}
 
     def load_library_files(self, filepaths: list[str], active_filepath: str) -> None:
-        IfcStore.library_files = {p: ifcopenshell.open(p) for p in filepaths}
+        schema = tool.Ifc.get().schema_identifier
+        IfcStore.library_files = {p: load_library_file(p, schema) for p in filepaths}
         IfcStore.library_path = active_filepath
         IfcStore.library_file = IfcStore.library_files[active_filepath]
 

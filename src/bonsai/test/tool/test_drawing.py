@@ -437,6 +437,23 @@ class TestDisableEditingSheets(NewFile):
         assert props.is_editing_sheets == False
 
 
+class TestImportTemporaryDrawingCamera(NewFile):
+    def test_camera_follows_the_blender_offset(self):
+        bpy.ops.bim.create_project()
+        tool.Project.save_test_project()
+        bpy.ops.bim.load_drawings()
+        bpy.ops.bim.add_drawing()
+        drawing = tool.Ifc.get().by_type("IfcAnnotation")[0]
+        placement = ifcopenshell.util.placement.get_placement(drawing.ObjectPlacement)
+        props = tool.Georeference.get_georeference_props()
+        props.has_blender_offset = True
+        props.blender_offset_x = "1000"
+        props.blender_offset_y = "2000"
+        translation = subject.import_temporary_drawing_camera(drawing).matrix_world.translation
+        assert translation.x == pytest.approx(placement[0][3] - 1000)
+        assert translation.y == pytest.approx(placement[1][3] - 2000)
+
+
 class TestEditTextLiterals(NewFile):
     def test_run(self):
         ifc = ifcopenshell.file()

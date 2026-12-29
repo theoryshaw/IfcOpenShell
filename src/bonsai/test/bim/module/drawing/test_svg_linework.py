@@ -5,6 +5,7 @@
 
 from contextlib import contextmanager
 
+import bpy
 import ifcopenshell
 import ifcopenshell.api.feature
 import ifcopenshell.api.geometry
@@ -129,6 +130,19 @@ class TestJournal:
         assert not touches("IfcCartesianPoint", "IfcAnnotation")
         assert not touches("IfcDocumentReference")
         assert not touches()
+
+
+class TestIsOutdated:
+    def test_only_objects_whose_world_matrix_was_not_evaluated(self):
+        obj = bpy.data.objects.new("Object", None)
+        try:
+            assert not subject.LineworkWorker.is_outdated(obj)
+            obj.location = (1, 2, 3)  # As after undo, the world matrix is only updated by an evaluation.
+            assert subject.LineworkWorker.is_outdated(obj)
+            obj.matrix_world = obj.matrix_basis.copy()
+            assert not subject.LineworkWorker.is_outdated(obj)
+        finally:
+            bpy.data.objects.remove(obj)
 
 
 class TestGetAffected:

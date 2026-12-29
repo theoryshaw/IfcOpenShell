@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 import bpy
 import ifcopenshell
+import numpy as np
 
 import bonsai.tool as tool
 from bonsai.bim.ifc import IfcStore
@@ -235,10 +236,18 @@ class LineworkWorker:
                 continue
             matrix = [list(row) for row in obj.matrix_world]
             if tool.Ifc.is_moved(obj):
-                moved[element_id] = matrix
+                if not self.is_outdated(obj):
+                    moved[element_id] = matrix
             elif reference is None and obj.type == "MESH" and obj.matrix_world.translation.length > 0.1:
                 reference = (element_id, matrix)
         return moved, reference
+
+    @staticmethod
+    def is_outdated(obj: bpy.types.Object) -> bool:
+        """Undo resets the world matrix of objects that aren't evaluated, such as those disabled in the viewport."""
+        if obj.parent or obj.constraints:
+            return obj.hide_viewport
+        return not np.allclose(obj.matrix_world, obj.matrix_basis, atol=1e-4)
 
     def open(self) -> None:
         if not Journal.is_complete or not Journal.path.lower().endswith(".ifc"):

@@ -681,6 +681,38 @@ class CreateDrawing(bpy.types.Operator):
 
         return LineworkContexts(body_contexts, annotation_contexts)
 
+    def get_shapes(
+        self,
+        ifc: ifcopenshell.file,
+        geom_settings: ifcopenshell.geom.settings,
+        context: list[int],
+        offset: tuple[float, float, float],
+        elements: set[ifcopenshell.entity_instance],
+    ) -> list:
+        """The hidden Blender that updates linework in the background replaces this, to keep shapes."""
+        # The iterator owns the shapes.
+        self.iterator = ifcopenshell.geom.iterator(geom_settings, ifc, multiprocessing.cpu_count(), include=elements)
+        return list(self.iterator)
+
+    def get_shape_ids_in_view(self, shapes: list) -> set[int]:
+        """Find the shapes that touch the camera's volume, as nothing else can end up in the drawing.
+
+        Only for shapes of the camera's own file, since the ids of other files may be the same.
+
+        Writing a shape to the serialiser is far slower than creating it, and a drawing without an
+        Include filter considers the whole model. This compares actual geometry rather than Blender
+        objects, whose active mesh may belong to another context.
+        """
+        geom_settings = ifcopenshell.geom.settings()
+        geom_settings.set("iterator-output", ifcopenshell.ifcopenshell_wrapper.NATIVE)
+        camera_shapes = list(ifcopenshell.geom.iterator(geom_settings, tool.Ifc.get(), include=[self.camera_element]))
+        if not camera_shapes:
+            return {shape.id for shape in shapes}
+        tree = ifcopenshell.geom.tree()
+        for shape in camera_shapes + shapes:
+            tree.add_element(shape)
+        return {element.id() for element in tree.select_box(self.camera_element, extend=0.01)}
+
     def serialize_contexts_elements(
         self,
         ifc: ifcopenshell.file,
@@ -703,6 +735,7 @@ class CreateDrawing(bpy.types.Operator):
 
                 is_plan = ifc.by_id(context[0]).ContextType == "Plan" and "PLAN_VIEW" in target_view
                 z_offset = (0.002 if target_view == "PLAN_VIEW" else -0.002) if is_plan else 0.0
+                offset = (0.0, 0.0, z_offset)
 
                 if link_matrix is not None:
                     unit_scale = ifcopenshell.util.unit.calculate_unit_scale(ifc)
@@ -713,17 +746,18 @@ class CreateDrawing(bpy.types.Operator):
                     geom_settings.set("model-rotation", (q.x, q.y, q.z, q.w))
                 elif z_offset:
                     # A 2mm Z offset to combat Z-fighting in plan or RCPs
-                    geom_settings.set("model-offset", (0.0, 0.0, z_offset))
+                    geom_settings.set("model-offset", offset)
 
                 geom_settings.set("context-ids", context)
-                it = ifcopenshell.geom.iterator(
-                    geom_settings, ifc, multiprocessing.cpu_count(), include=drawing_elements
-                )
+                shapes = self.get_shapes(ifc, geom_settings, context, offset, drawing_elements)
+                ids_in_view = self.get_shape_ids_in_view(shapes) if ifc is tool.Ifc.get() else None
                 processed = set()
-                for elem in it:
+                for elem in shapes:
                     processed.add(ifc.by_id(elem.id))
-                    self.serialiser.write(elem)
-                    tree.add_element(elem)
+                    if ids_in_view is None or elem.id in ids_in_view:
+                        self.serialiser.write(elem)
+                    if self.cprops.fill_mode != "NONE":
+                        tree.add_element(elem)
                 drawing_elements -= processed
 
     def generate_bisect_linework(self, context: bpy.types.Context, root) -> None:

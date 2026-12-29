@@ -22,7 +22,7 @@ import pickle
 import shutil
 import sys
 import traceback
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -278,7 +278,7 @@ class Model:
             self.cache.shapes.clear()
 
     @contextlib.contextmanager
-    def temporary_edits(self) -> Iterator[None]:
+    def temporary_edits(self) -> Generator[None]:
         """Roll back every edit made to the IFC."""
         from bonsai.bim.ifc import IfcStore
 
@@ -325,7 +325,7 @@ class Model:
             self.cache.prepare(self.file, job["drawing"])
 
     @contextlib.contextmanager
-    def shortcuts(self) -> Iterator[None]:
+    def shortcuts(self) -> Generator[None]:
         """Skip what isn't needed for linework, and don't do anything twice."""
         import bonsai.core.drawing
         from bonsai.bim.module.drawing.operator import CreateDrawing

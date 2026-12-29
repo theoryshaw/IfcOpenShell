@@ -30,7 +30,6 @@ from natsort import natsorted
 
 import bonsai.tool as tool
 
-
 has_model_changed = False  # Reset by whoever acts upon it.
 refresh_count = 0  # Lets anything that isn't a panel notice that the IFC may have changed.
 

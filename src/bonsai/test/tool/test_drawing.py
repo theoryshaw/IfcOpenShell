@@ -1083,6 +1083,24 @@ class TestDrawingStyles(NewFile):
         bpy.ops.bim.reload_drawing_styles()
         assert len(self.drawing_styles) == 3
 
+    def test_active_style_survives_camera_rebuild(self):
+        self.setup_project_with_drawing()
+        camera = bpy.context.scene.camera
+        drawing = tool.Ifc.get_entity(camera)
+        tool.Drawing.get_camera_props(camera).active_drawing_style_index = 2
+        bpy.ops.bim.activate_drawing_style()
+        style_name = self.drawing_styles[2].name
+        camera_data = camera.data.name
+
+        # A stale cached representation makes activate_drawing rebuild the camera datablock.
+        tool.Drawing.get_camera_props(camera).representation = ""
+        bpy.ops.bim.activate_drawing(drawing=drawing.id())
+
+        camera = bpy.context.scene.camera
+        assert camera.data.name != camera_data
+        assert tool.Drawing.get_camera_props(camera).active_drawing_style_index == 2
+        assert tool.Drawing.get_camera_props(camera).get_active_drawing_style().name == style_name
+
     def test_activating_a_style_keeps_the_render_size(self):
         self.setup_project_with_drawing()
         style = tool.Drawing.get_camera_props(bpy.context.scene.camera).get_active_drawing_style()

@@ -57,6 +57,9 @@ class IfcExporter:
                     zf.write(tmp_file, arcname=tmp_filename)
         elif extension == "ifc":
             self.file.write(self.ifc_export_settings.output_file)
+            from bonsai.bim.module.drawing.svg_linework import Journal
+
+            Journal.restart(self.ifc_export_settings.output_file)
         elif extension == "ifcjson":
             import ifcjson
 

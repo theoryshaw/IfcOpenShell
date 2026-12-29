@@ -63,6 +63,7 @@ import bonsai.bim.handler
 import bonsai.bim.import_ifc
 import bonsai.bim.module.drawing.sheeter as sheeter
 import bonsai.bim.module.drawing.svg_annotations as svg_annotations
+import bonsai.bim.module.drawing.svg_linework as svg_linework
 import bonsai.bim.module.drawing.svgwriter as svgwriter
 import bonsai.core.drawing as core
 import bonsai.core.geometry
@@ -1023,7 +1024,8 @@ class CreateDrawing(bpy.types.Operator):
                 # All very hackish whilst prototyping
                 exporter = bonsai.bim.export_ifc.IfcExporter(None)
                 exporter.file = tool.Ifc.get()
-                exporter.sync_all_objects()
+                with svg_linework.Journal.record():
+                    exporter.sync_all_objects()
 
         # If we have already calculated it in the SVG in the past, don't recalculate
         edited_guids = set()

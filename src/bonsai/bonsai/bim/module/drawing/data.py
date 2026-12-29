@@ -31,7 +31,18 @@ from natsort import natsorted
 import bonsai.tool as tool
 
 
+has_model_changed = False  # Reset by whoever acts upon it.
+refresh_count = 0  # Lets anything that isn't a panel notice that the IFC may have changed.
+
+
 def refresh():
+    global refresh_count, has_model_changed
+    refresh_count += 1
+    # Imported here as the linework module depends on tools that need this module.
+    from bonsai.bim.module.drawing.svg_linework import Journal
+
+    # Always, as edits made before the SVG overlay is switched on matter too.
+    has_model_changed |= Journal.touches_model(Journal.sync())
     ProductAssignmentsData.is_loaded = False
     SheetsData.is_loaded = False
     DocumentsData.is_loaded = False

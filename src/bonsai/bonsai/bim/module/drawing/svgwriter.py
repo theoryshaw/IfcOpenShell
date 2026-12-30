@@ -49,6 +49,7 @@ class External(svgwrite.container.Group):
     _NS_PREFIXES = {
         "http://www.w3.org/2000/svg": "",
         "http://www.w3.org/1999/xlink": "xlink",
+        "http://www.w3.org/XML/1998/namespace": "xml",
     }
 
     def __init__(self, xml, **extra):
@@ -62,9 +63,11 @@ class External(svgwrite.container.Group):
             for key in list(elem.attrib):
                 if key.startswith("{"):
                     uri, _, local = key[1:].partition("}")
-                    prefix = self._NS_PREFIXES.get(uri)
-                    new_key = f"{prefix}:{local}" if prefix else local
-                    elem.attrib[new_key] = elem.attrib.pop(key)
+                    value = elem.attrib.pop(key)
+                    # Editor data (e.g. sodipodi:nodetypes) is dropped: its prefix may not be
+                    # declared where the element ends up, which makes the whole SVG invalid.
+                    if prefix := self._NS_PREFIXES.get(uri):
+                        elem.attrib[f"{prefix}:{local}"] = value
 
         super().__init__(**extra)
 

@@ -16,3 +16,18 @@ class TestExternal:
         output = ET.tostring(external.get_xml(), encoding="unicode")
         assert "xmlns" not in output
         assert 'xlink:href="a.png"' in output
+
+    def test_editor_attributes_are_dropped(self):
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">'
+            '<path type="a" sodipodi:type="arc" sodipodi:nodetypes="ccs"/></svg>'
+        )
+        output = ET.tostring(External(ET.fromstring(svg)).get_xml(), encoding="unicode")
+        assert "nodetypes" not in output
+        assert "xmlns" not in output
+        assert 'type="a"' in output
+
+    def test_xml_space_is_kept(self):
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><text xml:space="preserve">a  b</text></svg>'
+        output = ET.tostring(External(ET.fromstring(svg)).get_xml(), encoding="unicode")
+        assert 'xml:space="preserve"' in output

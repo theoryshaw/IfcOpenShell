@@ -731,7 +731,7 @@ class CreateDrawing(bpy.types.Operator):
                     geom_settings.set("model-offset", tuple(float(o) for o in offset))
 
                 geom_settings.set("context-ids", context)
-                shapes = self.get_shapes(ifc, geom_settings, context, offset, drawing_elements)
+                shapes = self.get_shapes(ifc, geom_settings, context, offset, drawing_elements, excluded_openings)
                 ids_in_view = self.get_shape_ids_in_view(shapes) if ifc is tool.Ifc.get() else None
                 processed = set()
                 for elem in shapes:

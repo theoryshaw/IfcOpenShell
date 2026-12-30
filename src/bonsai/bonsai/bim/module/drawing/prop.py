@@ -294,6 +294,14 @@ def update_should_draw_decorations(self, context: bpy.types.Context) -> None:
         decoration.DecorationsHandler.uninstall()
 
 
+def update_should_draw_redlines(self, context: bpy.types.Context) -> None:
+    # Only a redraw: redlines ride on DecorationsHandler rather than a handler of
+    # their own, and what is pushed in is kept either way - hiding is a display
+    # choice, so turning it back on costs nothing and needs no new push.
+    if not bpy.app.background:
+        tool.Blender.update_all_viewports()
+
+
 class Variable(PropertyGroup):
     name: StringProperty(name="Name")
     prop_key: StringProperty(name="Property Key")
@@ -468,6 +476,16 @@ class DocProperties(PropertyGroup):
     active_sheet_index: IntProperty(name="Active Sheet Index")
     drawing_styles: CollectionProperty(name="Drawing Styles", type=DrawingStyle)
     should_draw_decorations: BoolProperty(name="Should Draw Decorations", update=update_should_draw_decorations)
+    should_draw_redlines: BoolProperty(
+        name="Show Redlines",
+        description=(
+            "Draw markup a reviewing tool has pushed in over the drawing it was marked up on. "
+            "Turning this off hides it without discarding it, so turning it back on needs no new "
+            "push - and a tool goes on sending while it is off"
+        ),
+        default=True,
+        update=update_should_draw_redlines,
+    )
     should_draw_svg_overlay: BoolProperty(
         name="Generated SVG Overlay",
         description="Show the last generated SVG in the drawing camera, as a browser renders it. "
@@ -520,6 +538,7 @@ class DocProperties(PropertyGroup):
         active_sheet_index: int
         drawing_styles: bpy.types.bpy_prop_collection_idprop[DrawingStyle]
         should_draw_decorations: bool
+        should_draw_redlines: bool
         should_draw_svg_overlay: bool
         should_update_svg_linework: bool
         svg_overlay_opacity: float

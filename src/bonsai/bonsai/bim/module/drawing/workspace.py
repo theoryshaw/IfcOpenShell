@@ -225,6 +225,21 @@ class AnnotationToolUI:
         props = tool.Drawing.get_document_props()
         row.prop(props, "should_draw_decorations", text="Viewport Annotations")
 
+        # Only while something is pushing them in. A toggle for markup nobody has
+        # sent is a control with nothing behind it, and its appearing is also how
+        # you learn a tool is feeding this Blender.
+        from bonsai.bim.module.drawing.decoration import RedlineOverlays
+
+        if RedlineOverlays.by_drawing:
+            marks = sum(len(group) for group in RedlineOverlays.by_drawing.values())
+            row = cls.layout.row(align=True)
+            row.prop(
+                props,
+                "should_draw_redlines",
+                text=f"Redlines ({marks})",
+                icon="GREASEPENCIL",
+            )
+
     _DIMENSION_TYPES = frozenset(("DIMENSION", "RADIUS", "DIAMETER", "ANGLE"))
     _ELEVATION_TYPES = frozenset(("SECTION_LEVEL", "PLAN_LEVEL"))
 

@@ -1948,6 +1948,7 @@ class CrossSelect(bpy.types.Operator):
         # A plain click uses Blender's native pick selection. ``deselect_all`` clears
         # the selection when clicking empty space (in both Object and Edit Mesh modes),
         # matching Blender's default selection tool; Shift toggles and Ctrl deselects.
+        previous = context.selected_objects
         try:
             bpy.ops.view3d.select(
                 "INVOKE_DEFAULT",
@@ -1959,6 +1960,10 @@ class CrossSelect(bpy.types.Operator):
             )
         except Exception:
             pass
+        from bonsai.bim.module.drawing.cut_selection import select_cut_object
+
+        mode = "ADD" if event.shift else "SUB" if event.ctrl else "SET"
+        select_cut_object(context, (event.mouse_region_x, event.mouse_region_y), previous, mode)
         self._record_cad_click(context, event)
         tool.Model.record_clicked_object(context, (event.mouse_region_x, event.mouse_region_y))
 

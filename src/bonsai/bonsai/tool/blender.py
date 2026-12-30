@@ -934,7 +934,7 @@ class Blender(bonsai.core.tool.Blender):
 
     @classmethod
     def get_native_selection_keymap(
-        cls, select_operator: str = "view3d.select", box_select_operator: str = "view3d.select_box"
+        cls, select_operator: str = "bim.cad_select", box_select_operator: str = "view3d.select_box"
     ) -> tuple:
         """Blender's default click + box selection keymap (used when Cross Select is off).
 
@@ -1003,7 +1003,7 @@ class Blender(bonsai.core.tool.Blender):
 
     @classmethod
     def get_default_selection_keypmap(
-        cls, select_operator: str = "view3d.select", box_select_operator: str = "view3d.select_box"
+        cls, select_operator: str = "bim.cad_select", box_select_operator: str = "view3d.select_box"
     ) -> tuple:
         """Selection keymap shared by every Bonsai tool.
 
@@ -1031,11 +1031,11 @@ class Blender(bonsai.core.tool.Blender):
         """The (click, drag) selection operators a tool wants in its keymap.
 
         A tool declares ``bim_select_operators`` when it needs to know more about a
-        click than plain selection reports - the CAD tool records which end of an
-        edge was clicked so Join can keep that side. Everything else gets Blender's
-        native pair.
+        drag than plain selection reports - the CAD tool records which end of an
+        edge was clicked so Join can keep that side. Clicks always go through
+        ``bim.cad_select``, which also selects what a drawing cuts.
         """
-        return getattr(tool_cls, "bim_select_operators", ("view3d.select", "view3d.select_box"))
+        return getattr(tool_cls, "bim_select_operators", ("bim.cad_select", "view3d.select_box"))
 
     @classmethod
     def _iter_selection_tools(cls):

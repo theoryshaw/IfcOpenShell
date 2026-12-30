@@ -243,10 +243,14 @@ class CadSelect(bpy.types.Operator):
     toggle: bpy.props.BoolProperty(default=False, options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
+        from bonsai.bim.module.drawing.cut_selection import click_cut_object
+
         region = context.region
         rv3d = context.region_data
         # Region coords, derived from the (always absolute) window coords.
         pos = (event.mouse_x - region.x, event.mouse_y - region.y) if region else None
+        if pos and region.type == "WINDOW" and click_cut_object(context, pos, self.toggle):
+            return {"FINISHED", "PASS_THROUGH"}
         # Every mode property is passed explicitly. Leaving any of them out lets
         # it keep whatever value it last had, which silently turns a plain click
         # into an extending one and leaves the previous selection in place.

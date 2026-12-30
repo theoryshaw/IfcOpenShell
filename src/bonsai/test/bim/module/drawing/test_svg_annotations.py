@@ -61,7 +61,7 @@ class TestAnnotationLayer:
         with pytest.raises(subject.Unavailable):
             make(f"<svg>\n{subject.get_layer_body(LAYER.format('this'))}</svg>", cached)
 
-    def test_replaces_only_the_linework(self, make, tmp_path):
+    def test_finds_the_linework_before_the_annotations(self, make, tmp_path):
         linework = "<?xml?>\n<svg>\n<defs>\n<style/>\n</defs>\n<g>{}</g>\n</svg>\n"
         body = subject.get_layer_body(LAYER.format("Ø"))
         (tmp_path / "cache").mkdir()
@@ -71,6 +71,4 @@ class TestAnnotationLayer:
         assert old == "<svg>\n<g>old</g>\n"
         drawing = tool.Ifc.get().by_id(1)
         layer = subject.AnnotationLayer(drawing, str(tmp_path / "PLAN A.svg"), f"<svg>\n<image/>\n{old}{body}</svg>")
-        result = layer.replace_linework(linework.format("new"))
-        assert result == f"<svg>\n<image/>\n<svg>\n<g>new</g>\n{body}</svg>"
-        assert layer.linework == "<svg>\n<g>new</g>\n"
+        assert (layer.head, layer.linework) == (f"<svg>\n<image/>\n{old}", old)

@@ -22,7 +22,7 @@ import bpy
 
 import bonsai.tool as tool
 
-from . import decoration, gizmos, handler, operator, prop, ui, workspace
+from . import cut_selection, decoration, gizmos, handler, operator, prop, svg_selection, ui, workspace
 
 classes = (
     operator.ActivateDrawing,
@@ -197,6 +197,7 @@ classes = (
     gizmos.DimensionDriveLabelWidget,
     workspace.LaunchAnnotationTypeManager,
     workspace.Hotkey,
+    cut_selection.SelectCut,
 )
 
 
@@ -220,6 +221,7 @@ def register():
     bpy.types.Object.BIMAssignedProductProperties = bpy.props.PointerProperty(type=prop.BIMAssignedProductProperties)
     bpy.types.Object.BIMTextProperties = bpy.props.PointerProperty(type=prop.BIMTextProperties)
     bpy.types.TextCurve.BIMTextProperties = bpy.props.PointerProperty(type=prop.BIMTextProperties)
+    svg_selection.SelectionOutline.install()
     bpy.app.handlers.load_post.append(handler.load_post)
     bpy.app.handlers.depsgraph_update_pre.append(handler.depsgraph_update_pre_handler)
     bpy.app.handlers.depsgraph_update_post.append(handler.depsgraph_update_post_handler)
@@ -236,10 +238,17 @@ def register():
         _keymaps.append((km, kmi_alt))
         kmi_ctrl = km.keymap_items.new("bim.click_nearest_dimension_anchor", "LEFTMOUSE", "PRESS", ctrl=True)
         _keymaps.append((km, kmi_ctrl))
+        for name in ("3D View", "3D View Tool: Tweak"):
+            km = kc.keymaps.new(name=name, space_type="VIEW_3D")
+            _keymaps.append((km, km.keymap_items.new("bim.select_cut", "LEFTMOUSE", "PRESS")))
+            kmi = km.keymap_items.new("bim.select_cut", "LEFTMOUSE", "PRESS", shift=True)
+            kmi.properties.toggle = True
+            _keymaps.append((km, kmi))
 
 
 def unregister():
     decoration.SvgOverlay.uninstall()
+    svg_selection.SelectionOutline.uninstall()
     if not bpy.app.background:
         bpy.utils.unregister_tool(workspace.AnnotationTool)
     del bpy.types.Scene.DocProperties

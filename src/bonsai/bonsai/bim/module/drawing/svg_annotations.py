@@ -129,14 +129,6 @@ class AnnotationLayer:
         cache = Path(path).parent / "cache" / name
         return get_body(cache.read_text(encoding="utf-8")) if cache.is_file() else None
 
-    def replace_linework(self, svg: str) -> str:
-        """Swap the linework for that of another run. Returns the whole drawing's SVG."""
-        assert self.linework is not None
-        self.head = self.head[: len(self.head) - len(self.linework)]
-        self.linework = get_linework_body(svg)
-        self.head += self.linework
-        return self.head + self.body + END
-
     @property
     def drawing(self) -> ifcopenshell.entity_instance:
         return self.file.by_id(self.drawing_id)

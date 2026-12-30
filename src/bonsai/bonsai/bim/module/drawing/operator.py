@@ -64,7 +64,6 @@ import bonsai.bim.handler
 import bonsai.bim.import_ifc
 import bonsai.bim.module.drawing.sheeter as sheeter
 import bonsai.bim.module.drawing.svg_annotations as svg_annotations
-import bonsai.bim.module.drawing.svg_linework as svg_linework
 import bonsai.bim.module.drawing.svgwriter as svgwriter
 import bonsai.core.drawing as core
 import bonsai.core.geometry
@@ -671,22 +670,6 @@ class CreateDrawing(bpy.types.Operator):
 
         return LineworkContexts(body_contexts, annotation_contexts)
 
-    def get_shapes(
-        self,
-        ifc: ifcopenshell.file,
-        geom_settings: ifcopenshell.geom.settings,
-        context: list[int],
-        offset: np.ndarray,
-        elements: set[ifcopenshell.entity_instance],
-        excluded_openings: set[ifcopenshell.entity_instance],
-    ) -> list:
-        """The hidden Blender that updates linework in the background replaces this, to keep shapes."""
-        iterator = ifcopenshell.geom.iterator(geom_settings, ifc, multiprocessing.cpu_count(), include=elements)
-        with tool.Sequence.status_hidden_openings_uncut(ifc, elements, excluded_openings):
-            # It owns the shapes.
-            self.iterator = iterator
-            return list(iterator)
-
     def get_shape_ids_in_view(self, shapes: list) -> set[int]:
         """Find the shapes that touch the camera's volume, as nothing else can end up in the drawing.
 
@@ -745,7 +728,11 @@ class CreateDrawing(bpy.types.Operator):
                     geom_settings.set("model-offset", tuple(float(o) for o in offset))
 
                 geom_settings.set("context-ids", context)
-                shapes = self.get_shapes(ifc, geom_settings, context, offset, drawing_elements, excluded_openings)
+                it = ifcopenshell.geom.iterator(
+                    geom_settings, ifc, multiprocessing.cpu_count(), include=drawing_elements
+                )
+                with tool.Sequence.status_hidden_openings_uncut(ifc, drawing_elements, excluded_openings):
+                    shapes = list(it)
                 ids_in_view = self.get_shape_ids_in_view(shapes) if ifc is tool.Ifc.get() else None
                 processed = set()
                 for elem in shapes:
@@ -1082,8 +1069,7 @@ class CreateDrawing(bpy.types.Operator):
                 # All very hackish whilst prototyping
                 exporter = bonsai.bim.export_ifc.IfcExporter(None)
                 exporter.file = tool.Ifc.get()
-                with svg_linework.Journal.record():
-                    exporter.sync_all_objects()
+                exporter.sync_all_objects()
 
         # If we have already calculated it in the SVG in the past, don't recalculate
         edited_guids = set()
@@ -2010,6 +1996,9 @@ class CreateDrawing(bpy.types.Operator):
 
         if ifcopenshell.util.element.get_pset(self.camera_element, "EPset_Drawing", "IsNTS"):
             self.human_scale = "NTS"
+
+    def is_landscape(self, render):
+        return render.resolution_x > render.resolution_y
 
     def get_material_name(self, element: ifcopenshell.entity_instance) -> str:
         if hasattr(element, "Name") and element.Name:

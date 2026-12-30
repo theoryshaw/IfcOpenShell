@@ -30,18 +30,12 @@ from natsort import natsorted
 
 import bonsai.tool as tool
 
-has_model_changed = False  # Reset by whoever acts upon it.
 refresh_count = 0  # Lets anything that isn't a panel notice that the IFC may have changed.
 
 
 def refresh():
-    global refresh_count, has_model_changed
+    global refresh_count
     refresh_count += 1
-    # Imported here as the linework module depends on tools that need this module.
-    from bonsai.bim.module.drawing.svg_linework import Journal
-
-    # Always, as edits made before the SVG overlay is switched on matter too.
-    has_model_changed |= Journal.touches_model(Journal.sync())
     ProductAssignmentsData.is_loaded = False
     SheetsData.is_loaded = False
     DocumentsData.is_loaded = False
@@ -876,8 +870,13 @@ class DecoratorData:
     @classmethod
     def object_decorators(cls, handler):
         import bonsai.bim.module.drawing.decoration
+        import bonsai.bim.module.drawing.svg_selection
 
-        if not bonsai.bim.module.drawing.decoration.DecorationsHandler.installed:
+        # The outline of selected annotations needs them too, for those that only the SVG shows.
+        if not (
+            bonsai.bim.module.drawing.decoration.DecorationsHandler.installed
+            or bonsai.bim.module.drawing.svg_selection.SelectionOutline.installed
+        ):
             return []
 
         props = tool.Drawing.get_document_props()

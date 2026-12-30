@@ -102,7 +102,10 @@ def update_diagram_scale(self: "BIMCameraProperties", context: bpy.types.Context
     if group:
         for annotation in tool.Drawing.get_group_elements(group) or []:
             print(f"[SECTION] checking group member: {annotation}")
-            if annotation.is_a("IfcAnnotation") and ifcopenshell.util.element.get_predefined_type(annotation) == "SECTION":
+            if (
+                annotation.is_a("IfcAnnotation")
+                and ifcopenshell.util.element.get_predefined_type(annotation) == "SECTION"
+            ):
                 ann_obj = tool.Ifc.get_object(annotation)
                 print(f"[SECTION] found SECTION annotation, ann_obj={ann_obj}")
                 if ann_obj:
@@ -272,6 +275,11 @@ def get_titleblocks(self, context):
 
 def update_titleblocks(self, context):
     SheetsData.data["titleblocks"] = SheetsData.titleblocks()
+
+
+def update_should_use_gpu_linework(self, context):
+    decoration.SvgOverlay.gpu_linework = None
+    decoration.SvgOverlay.refresh()
 
 
 def update_should_draw_svg_overlay(self, context: bpy.types.Context) -> None:
@@ -494,13 +502,13 @@ class DocProperties(PropertyGroup):
         options={"SKIP_SAVE"},
         update=update_should_draw_svg_overlay,
     )
-    should_update_svg_linework: BoolProperty(
-        name="Update Linework",
-        description="After a model change, regenerate this drawing's linework in a hidden Blender. "
-        "Until that's done, blue lines show where edited elements are cut. "
-        "Uses extra memory and processor time while it runs",
+    should_use_gpu_linework: BoolProperty(
+        name="Instant Linework (Prototype)",
+        description="Approximate this drawing's linework on the graphics card, so it follows model changes at once. "
+        "Annotations are still drawn by the browser",
         default=False,
         options={"SKIP_SAVE"},
+        update=update_should_use_gpu_linework,
     )
     svg_overlay_opacity: FloatProperty(
         name="Opacity",
@@ -540,7 +548,7 @@ class DocProperties(PropertyGroup):
         should_draw_decorations: bool
         should_draw_redlines: bool
         should_draw_svg_overlay: bool
-        should_update_svg_linework: bool
+        should_use_gpu_linework: bool
         svg_overlay_opacity: float
 
     def get_active_drawing(self) -> Union[ifcopenshell.entity_instance, None]:
@@ -1274,10 +1282,12 @@ def _get_line_position(self) -> float:
     """
     import math
     import json
+
     try:
         import bpy as _bpy
         import ifcopenshell.util.element as _ue
         import bonsai.tool as _tool
+
         obj = getattr(_bpy.context, "active_object", None)
         if obj:
             element = _tool.Ifc.get_entity(obj)
@@ -1301,6 +1311,7 @@ def _get_line_position(self) -> float:
                                 cvx, cvy, cvz = 0.0, 0.0, 1.0
                                 if cam:
                                     from mathutils import Vector as _Vec
+
                                     cv = (cam.matrix_world.to_3x3() @ _Vec((0, 0, -1))).normalized()
                                     cvx, cvy, cvz = cv.x, cv.y, cv.z
                                     cam_is_plan = abs(cvz) > 0.7
@@ -1339,6 +1350,7 @@ def _set_line_position(self, value: float) -> None:
 
     targets = []
     import bpy as _bpy
+
     for obj in getattr(_bpy.context, "selected_objects", []):
         element = tool.Ifc.get_entity(obj)
         if not element or not element.is_a("IfcAnnotation"):
@@ -1359,6 +1371,7 @@ def _set_line_position(self, value: float) -> None:
     cam_dir_tuple = None
     if cam:
         from mathutils import Vector as _Vec
+
         cam_dir_tuple = tuple((cam.matrix_world.to_3x3() @ _Vec((0, 0, -1))).normalized())
 
     for obj, element, pset_data in targets:

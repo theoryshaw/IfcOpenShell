@@ -44,10 +44,10 @@ import bonsai.bim.module.drawing.data as drawing_data
 import bonsai.bim.module.drawing.helper as helper
 import bonsai.bim.module.drawing.svg_annotations as svg_annotations
 import bonsai.bim.module.drawing.svg_browser as svg_browser
-import bonsai.bim.module.drawing.svg_linework as svg_linework
-import bonsai.bim.module.drawing.svg_preview as svg_preview
+import bonsai.bim.module.drawing.svg_gpu_linework as svg_gpu_linework
+import bonsai.bim.module.drawing.svg_selection as svg_selection
+import bonsai.bim.module.drawing.svg_text as svg_text
 import bonsai.tool as tool
-from bonsai.bim.ifc import IfcStore
 from bonsai.bim.module.drawing.data import DecoratorData, DrawingsData
 from bonsai.bim.module.drawing.helper import format_distance
 from bonsai.bim.module.drawing.shaders import add_offsets, add_verts_sequence
@@ -67,7 +67,6 @@ class SvgOverlay:
     INTERVAL = 0.1
     BUSY_INTERVAL = 0.01
     SETTLE_TIME = 0.3
-    LINEWORK_SETTLE_TIME = 1.5
     OVERVIEW_SIZE = 2048
 
     installed = None
@@ -87,12 +86,11 @@ class SvgOverlay:
     edited = set()  # Annotations changed since the last update.
     changed = None  # Time of the last change to anything annotations may depend on.
     refresh_count = 0
-    model_changed = None  # Time of the last change that linework may depend on.
-    linework = None  # The hidden Blender.
-    linework_target = None  # The annotation layer that its current work belongs with.
-    touched = set()  # Elements other than annotations that may have moved.
-    matrices = {}  # Where those were when last looked at.
-    preview = svg_preview.Preview()  # Of what those will look like.
+    gpu_linework = None  # Prototype: approximate linework, or None if it has to be prepared again.
+    gpu_styles = None
+    gpu_elements = None
+    gpu_transaction = None  # The last IFC edit that it includes.
+    gpu_source = None  # The drawing with its real linework, for its stylesheet.
     pending = []  # Finished renders waiting for a draw call, where a GPU context is guaranteed.
 
     @classmethod
@@ -112,9 +110,8 @@ class SvgOverlay:
     def clear(cls):
         cls.message = cls.notice = ""
         cls.key = cls.path = cls.modified = cls.page = cls.overview = cls.annotations = cls.changed = None
-        cls.edited, cls.touched, cls.matrices = set(), set(), {}
-        cls.preview = svg_preview.Preview()
-        cls.forget_linework()
+        cls.edited = set()
+        cls.gpu_linework = cls.gpu_styles = cls.gpu_source = cls.gpu_elements = None
         cls.tiles, cls.views, cls.requested, cls.pending = {}, {}, {}, []
 
     @classmethod
@@ -123,6 +120,7 @@ class SvgOverlay:
             return
         if cls.installed is None:
             cls.installed = SpaceView3D.draw_handler_add(cls.draw, (), "WINDOW", "POST_VIEW")
+        svg_selection.SelectionOutline.install()  # Again, as whatever is installed last is drawn on top.
         for handlers, handler in cls.get_handlers():
             if handler not in handlers:
                 handlers.append(handler)
@@ -146,7 +144,6 @@ class SvgOverlay:
         if cls.browser:
             cls.browser.close()
             cls.browser = None
-        cls.close_linework()
         cls.clear()
         cls.tag_redraw()
 
@@ -179,7 +176,7 @@ class SvgOverlay:
                 return cls.set_message("Edge, Chrome or Chromium is needed")
             cls.browser = svg_browser.Browser(executable)
         cls.update_annotations()
-        cls.update_linework()
+        cls.update_gpu_linework()
         if cls.browser.is_busy or cls.key is None:
             return
         if cls.browser.error:
@@ -217,7 +214,7 @@ class SvgOverlay:
     @classmethod
     def note_undo(cls, *args):
         cls.changed = time.monotonic()
-        cls.touched.update(cls.matrices)
+        cls.gpu_linework = None  # Undo replaces objects.
         if cls.annotations:
             cls.annotations.reset()
 
@@ -234,91 +231,23 @@ class SvgOverlay:
                 cls.edited.add(element.id())
                 if element.ObjectType == "DRAWING" and cls.annotations:
                     cls.annotations.reset()  # Everything is drawn relative to the camera.
-            elif element:
-                previous = cls.matrices.get(element.id())
-                if update.is_updated_geometry or previous is None:
-                    cls.preview.note_shape(element.id())
-                if update.is_updated_transform and previous is not None:
-                    cls.preview.note_move(element.id(), previous)
-            if element and update.is_updated_transform:
-                if not element.is_a("IfcAnnotation") or element.ObjectType == "DRAWING":
-                    cls.touched.add(element.id())
 
     @classmethod
-    def has_moved(cls):
-        """Whether any touched object really moved. Blender also reports those merely selected."""
-        has_moved = False
-        for element_id in cls.touched:
-            obj = tool.Ifc.get_object_by_identifier(element_id)
-            if not isinstance(obj, bpy.types.Object) or not tool.Blender.is_valid_data_block(obj):
-                continue
-            matrix = obj.matrix_world.copy()
-            # An object that isn't known yet is new, which is an IFC edit in itself.
-            previous = cls.matrices.get(element_id, matrix)
-            if matrix != previous:
-                has_moved = True
-                cls.preview.note_move(element_id, previous)
-            cls.matrices[element_id] = matrix
-        cls.touched = set()
-        return has_moved
-
-    @classmethod
-    def forget_linework(cls):
-        """Ignore changes up to now, and whatever the hidden Blender is still working on."""
-        cls.model_changed = cls.linework_target = None
-        drawing_data.has_model_changed = False
-
-    @classmethod
-    def close_linework(cls):
-        if cls.linework:
-            cls.linework.close()
-            cls.linework = None
-            cls.set_message("", "notice")
-
-    @classmethod
-    def update_linework(cls):
-        layer = cls.annotations
-        if drawing_data.has_model_changed:
-            drawing_data.has_model_changed = False
-            cls.model_changed = time.monotonic()
-        if cls.touched and not tool.Blender.is_transform_modal_active(bpy.context) and cls.has_moved():
-            cls.model_changed = time.monotonic()
-        is_enabled = bpy.context.scene.DocProperties.should_update_svg_linework
-        if cls.linework and (not is_enabled or cls.linework.is_idle or cls.linework.file is not tool.Ifc.get()):
-            cls.close_linework()
-        if not is_enabled:
+    def update_gpu_linework(cls):
+        """Have the approximate linework prepared again after an IFC edit that may affect it."""
+        if cls.gpu_linework is None:
             return
-        try:
-            if cls.linework and cls.linework.is_busy:
-                if not cls.linework.is_finished:
-                    return
-                linework = cls.linework.finish()
-                if linework is None:
-                    return
-                if layer and cls.linework_target is layer:
-                    cls.page = svg_browser.Page(layer.replace_linework(linework), Path(cls.path).parent)
-                    cls.preview.finish(cls.page.serial)
-                    cls.set_message("", "notice")
-            if cls.model_changed is None and not tool.Blender.is_transform_modal_active(bpy.context):
-                cls.preview.forget_shapes()
-            if (
-                layer is None
-                or cls.model_changed is None
-                or time.monotonic() - cls.model_changed < cls.LINEWORK_SETTLE_TIME
-                or tool.Blender.is_transform_modal_active(bpy.context)
-            ):
-                return
-            cls.model_changed = None
-            if layer.linework is None:
-                raise svg_annotations.Unavailable("Create Drawing once to see model edits here")
-            if cls.linework is None:
-                cls.linework = svg_linework.LineworkWorker()
-            cls.linework_target = layer
-            cls.linework.start(layer.drawing_id)
-            cls.preview.start()
-            cls.set_message("Updating linework...", "notice")
-        except svg_annotations.Unavailable as reason:
-            cls.set_message(str(reason), "notice")
+        file = tool.Ifc.get()
+        edits = []
+        for transaction in reversed(file.history if file else []):
+            if transaction is cls.gpu_transaction:
+                break
+            edits.append(transaction)
+        if edits:
+            cls.gpu_transaction = edits[0]
+            if svg_gpu_linework.affects_linework(file, edits):
+                cls.gpu_linework = None
+                cls.tag_redraw()
 
     @classmethod
     def update_annotations(cls):
@@ -340,8 +269,7 @@ class SvgOverlay:
             if cls.changed is not None and now - cls.changed >= cls.SETTLE_TIME:
                 edited, cls.edited, cls.changed = cls.edited, set(), None
                 layer.start(edited, cls.page.view_box[2:])
-                if not cls.linework or not cls.linework.is_busy:
-                    cls.set_message("", "notice")
+                cls.set_message("", "notice")
             if layer.has_work and (source := layer.step()):
                 cls.page = svg_browser.Page(source, Path(cls.path).parent)
         except svg_annotations.Unavailable as reason:
@@ -358,6 +286,8 @@ class SvgOverlay:
             cls.modified = modified
             source = Path(cls.path).read_text(encoding="utf-8")
             cls.page = svg_browser.Page(source, Path(cls.path).parent)
+            if source != cls.gpu_source:
+                cls.gpu_linework, cls.gpu_styles, cls.gpu_source = None, None, source
             cls.load_annotations(source)
         except FileNotFoundError:
             cls.set_message("Create Drawing first")
@@ -367,7 +297,6 @@ class SvgOverlay:
     @classmethod
     def load_annotations(cls, source):
         cls.annotations = None
-        cls.forget_linework()
         cls.set_message("", "notice")
         camera = bpy.context.scene.camera
         if not camera or not (drawing := tool.Ifc.get_entity(camera)):
@@ -377,14 +306,14 @@ class SvgOverlay:
         try:
             cls.annotations = svg_annotations.AnnotationLayer(drawing, cls.path, source)
             cls.changed = time.monotonic()  # Catch up with edits made since the drawing was created.
-            cls.touched = set()
-            cls.preview.start()
-            cls.preview.finish(cls.page.serial)
-            cls.matrices = {
-                element_id: obj.matrix_world.copy()
-                for element_id, obj in IfcStore.id_map.items()
-                if isinstance(obj, bpy.types.Object) and tool.Blender.is_valid_data_block(obj)
-            }
+            if bpy.context.scene.DocProperties.should_use_gpu_linework and cls.annotations.linework is not None:
+                layer = cls.annotations  # Only annotations are left for the browser.
+                layer.head, layer.linework = layer.head[: len(layer.head) - len(layer.linework)], ""
+                # The viewport itself is a live version of the underlay.
+                layer.head = svg_browser.IMAGE.sub(
+                    lambda image: "" if "-underlay.png" in image[0] else image[0], layer.head
+                )
+                cls.page = svg_browser.Page(layer.head + layer.body + svg_annotations.END, Path(cls.path).parent)
         except svg_annotations.Unavailable as reason:
             cls.set_message(str(reason), "notice")
 
@@ -408,7 +337,6 @@ class SvgOverlay:
                 cls.overview = image
             else:
                 cls.tiles[target] = image
-            cls.preview.note_render(page.serial)
         cls.pending = []
 
     @classmethod
@@ -466,9 +394,7 @@ class SvgOverlay:
         depth = -(camera.data.clip_start + camera.data.clip_end) / 2
         matrix = camera.matrix_world @ Matrix.Translation(((left + right) / 2, (bottom + top) / 2, depth))
         matrix @= Matrix.Diagonal((right - left, top - bottom, 1, 1))
-        corners = [
-            location_3d_to_region_2d(context.region, region_3d, matrix @ Vector((v, v, 0))) for v in (-0.5, 0.5)
-        ]
+        corners = [location_3d_to_region_2d(context.region, region_3d, matrix @ Vector((v, v, 0))) for v in (-0.5, 0.5)]
         if None in corners:
             return
         cls.track_view(context.region, corners)
@@ -481,33 +407,75 @@ class SvgOverlay:
             gpu.state.blend_set("ALPHA")
             gpu.state.depth_test_set("NONE")
             gpu.state.depth_mask_set(False)
+            uses_gpu = scene.DocProperties.should_use_gpu_linework
+            if uses_gpu:
+                cls.draw_gpu_linework(context, drawing, camera, matrix)
             with gpu.matrix.push_pop():
                 gpu.matrix.multiply_matrix(matrix)
                 opacity = scene.DocProperties.svg_overlay_opacity
                 shows_all = tile and cls.views[context.region.as_pointer()][0][0] == tile[1]
                 for image in (tile,) if shows_all else (cls.overview, tile):
                     if image:
-                        cls.draw_image(image, opacity)
-            if scene.DocProperties.should_update_svg_linework:
-                cls.preview.draw(camera, (context.region.width, context.region.height))
+                        cls.draw_image(image, 1.0 if uses_gpu else opacity, uses_gpu)
         finally:
             gpu.state.blend_set(blend)
             gpu.state.depth_test_set(depth_test)
             gpu.state.depth_mask_set(depth_mask)
 
     @classmethod
-    def draw_image(cls, image, opacity):
+    def draw_gpu_linework(cls, context, drawing, camera, matrix):
+        width, height = cls.page.view_box[2:]
+        # There are no surfaces to see in wireframe, which is what some shading styles use for drawings.
+        is_wireframe = context.space_data.shading.type == "WIREFRAME"
+        has_live_underlay = tool.Drawing.get_camera_props(camera).has_underlay and not is_wireframe
+        if not has_live_underlay:
+            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+            with gpu.matrix.push_pop():
+                gpu.matrix.multiply_matrix(matrix)
+                corners = ((-0.5, -0.5, 0), (0.5, -0.5, 0), (0.5, 0.5, 0), (-0.5, 0.5, 0))
+                shader.uniform_float("color", (1, 1, 1, context.scene.DocProperties.svg_overlay_opacity))
+                batch_for_shader(shader, "TRI_FAN", {"pos": corners}).draw(shader)
+        for _ in range(2):
+            try:
+                if cls.gpu_linework is None:
+                    started = time.perf_counter()
+                    history = tool.Ifc.get().history
+                    cls.gpu_transaction = history[-1] if history else None
+                    # Finding these is by far the slowest, so only do so if there are other elements.
+                    key = (drawing.id(), {e.id() for e in tool.Ifc.get().by_type("IfcElement")})
+                    if cls.gpu_elements is None or cls.gpu_elements[0] != key:
+                        cls.gpu_elements = key, tool.Drawing.get_drawing_elements(drawing)
+                    objects = svg_gpu_linework.get_objects(cls.gpu_elements[1])
+                    if cls.gpu_styles is None:
+                        cls.gpu_styles = svg_gpu_linework.Styles(drawing, objects, camera, cls.gpu_source)
+                    scale = width / 1000 / matrix.to_scale().x
+                    cls.gpu_linework = svg_gpu_linework.Linework(
+                        camera, objects, cls.gpu_styles, scale, (width, height)
+                    )
+                    print(f"GPU linework: prepared in {time.perf_counter() - started:.2f} s")
+                cls.gpu_linework.update()
+                to_clip = context.region_data.perspective_matrix @ camera.matrix_world
+                cls.gpu_linework.draw(to_clip, (context.region.width, context.region.height), has_live_underlay)
+                return
+            except ReferenceError:  # An object was replaced or removed.
+                cls.gpu_linework = None
+            except KeyError:  # A new element, with a style that isn't known yet.
+                cls.gpu_linework = cls.gpu_styles = None
+
+    @classmethod
+    def draw_image(cls, image, opacity, is_see_through=False):
         page, (x, y, w, h), texture = image
         px, py, pw, ph = page.view_box
         x0, x1 = (x - px) / pw - 0.5, (x + w - px) / pw - 0.5
         y0, y1 = 0.5 - (y + h - py) / ph, 0.5 - (y - py) / ph
-        shader = gpu.shader.from_builtin("IMAGE_COLOR")
+        shader = svg_gpu_linework.get_ink_shader() if is_see_through else gpu.shader.from_builtin("IMAGE_COLOR")
         positions = ((x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0))
-        batch = batch_for_shader(
-            shader, "TRI_FAN", {"pos": positions, "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}
-        )
+        batch = batch_for_shader(shader, "TRI_FAN", {"pos": positions, "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))})
         shader.bind()
-        shader.uniform_float("color", (1, 1, 1, opacity))
+        if is_see_through:
+            shader.uniform_float("toClip", gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix())
+        else:
+            shader.uniform_float("color", (1, 1, 1, opacity))
         shader.uniform_sampler("image", texture)
         batch.draw(shader)
 
@@ -627,6 +595,10 @@ def get_angle_circle(circle_start, circle_angle, counterclockwise, segments=20):
 class BaseDecorator:
     # base name of objects to decorate
     objecttype = "NOTDEFINED"
+    # Of the object being decorated, if its text should look like it does in the SVG.
+    text_style: Optional[svg_text.TextStyle] = None
+    # Slower, so only when the text of the SVG is there to compare it with.
+    should_place_characters = False
 
     def __init__(self):
         self.font_id = 0  # 0 is the default font
@@ -890,13 +862,19 @@ class BaseDecorator:
         magic_font_scale = prefs.doc.magic_font_scale
         # Keep mm_to_px a float: int() quantised the text size against zoom and resolution (#3353, #3683).
         font_size_px = magic_font_scale * mm_to_px * font_size_mm / 2.5
+        if style := self.text_style:
+            font_id = style.font_id
+            font_size_px = mm_to_px * style.size / 1000
         pos = pos - line_no * font_size_px * rotation_matrix[1]
 
+        positions = svg_text.get_positions(font_id, text) if style and self.should_place_characters else None
         blf.size(font_id, font_size_px)
 
         w, h = None, None
         if box_alignment or center or vcenter:
             w, h = blf.dimensions(font_id, text)
+            if positions:
+                w = positions[-1] * font_size_px
 
         if box_alignment:
             assert w is not None and h is not None
@@ -904,10 +882,10 @@ class BaseDecorator:
             if "bottom" in box_alignment:
                 pass
             elif "top" in box_alignment:
-                box_alignment_offset += Vector((0, h))
+                box_alignment_offset += Vector((0, style.top * font_size_px if style else h))
             else:
                 # middle / center
-                box_alignment_offset += Vector((0, h / 2))
+                box_alignment_offset += Vector((0, style.middle * font_size_px if style else h / 2))
 
             if "left" in box_alignment:
                 pass
@@ -940,7 +918,13 @@ class BaseDecorator:
         blf.color(font_id, *color)
         blf.enable(font_id, blf.SHADOW)
         blf.shadow(font_id, 6, 0, 0, 0, 1)
-        blf.draw(font_id, text)
+        if positions:
+            for character, position in zip(text, positions):
+                x, y = pos.xy + Vector((cos, sin)) * position * font_size_px
+                blf.position(font_id, x, y, 0)
+                blf.draw(font_id, character)
+        else:
+            blf.draw(font_id, text)
         blf.disable(font_id, blf.ROTATION)
         blf.disable(font_id, blf.SHADOW)
 
@@ -963,7 +947,15 @@ class BaseDecorator:
         self.draw_label(context, text=text, line_no=line_number_start, multiline=True, **draw_label_kwargs)
 
     @cache
-    def format_value(self, context, value, suppress_zero_inches=False, suppress_zero_feet=False, custom_unit=None, in_unit_length=False):
+    def format_value(
+        self,
+        context,
+        value,
+        suppress_zero_inches=False,
+        suppress_zero_feet=False,
+        custom_unit=None,
+        in_unit_length=False,
+    ):
         drawing_pset_data = DrawingsData.data["active_drawing_pset_data"]
         precision = drawing_pset_data.get("MetricPrecision", None)
         if not precision:
@@ -1081,6 +1073,8 @@ class BaseDecorator:
 
         line_i = 0
         font_size_mm = text_data["FontSize"] * text_scale
+        style = svg_text.get_text_style(obj, text_data["FontSize"] if props.is_editing else None)
+        self.text_style = style and style._replace(size=style.size * text_scale)
         for literal_data in literals_data:
             box_alignment = literal_data["BoxAlignment"]
             text = literal_data["CurrentValue"]
@@ -1196,7 +1190,9 @@ class DimensionDecorator(BaseDecorator):
         text_prefix = dimension_data["text_prefix"]
         text_suffix = dimension_data["text_suffix"]
         viewportDrawingScale = self.get_viewport_drawing_scale(context)
-        text_offset_value = viewportDrawingScale * 3
+        px_per_mm = viewportDrawingScale * 4
+        text_offset_value = px_per_mm  # The same distances as in svgwriter.py.
+        ordinate_offset = Vector((0, -1.5 * px_per_mm)) if is_ordinate else Vector((0, 0))
 
         ordinate_total = 0.0
         for i0, i1 in indices:
@@ -1209,6 +1205,9 @@ class DimensionDecorator(BaseDecorator):
             text_dir = p1 - p0
             if text_dir.length < 1:
                 continue
+            base_pos = p1 if is_ordinate else (p0 + p1) / 2
+            if not is_ordinate and text_dir.length <= 5 * px_per_mm:
+                base_pos = p1 + text_dir.normalized() * 3 * px_per_mm
             # Normalize so text always reads left-to-right (or bottom-to-top for
             # vertical dims) regardless of which end was drawn first.
             if text_dir.x < 0 or (abs(text_dir.x) < 1e-6 and text_dir.y < 0):
@@ -1221,7 +1220,6 @@ class DimensionDecorator(BaseDecorator):
                 "multiline": True,
                 "text_dir": text_dir,
             }
-            base_pos = p1 if is_ordinate else (p0 + p1) / 2
 
             if not show_description_only:
                 segment_length = (v1 - v0).length
@@ -1250,7 +1248,7 @@ class DimensionDecorator(BaseDecorator):
 
             self.draw_label(
                 text=text,
-                pos=base_pos + text_offset + (Vector((0, text_offset_value)) if is_ordinate else Vector((0, 0))),
+                pos=base_pos + text_offset + ordinate_offset,
                 box_alignment="bottom-right" if is_ordinate else "bottom-middle",
                 multiline_to_bottom=False,
                 **common_label_attrs,
@@ -1259,7 +1257,7 @@ class DimensionDecorator(BaseDecorator):
             if not show_description_only and description:
                 self.draw_label(
                     text=description,
-                    pos=base_pos - text_offset + (Vector((0, text_offset_value)) if is_ordinate else Vector((0, 0))),
+                    pos=base_pos - text_offset + ordinate_offset,
                     box_alignment="top-right" if is_ordinate else "top-middle",
                     **common_label_attrs,
                 )
@@ -1458,7 +1456,12 @@ class RadiusDecorator(BaseDecorator):
         def get_text():
             length = (spline_points[-1] - spline_points[-2]).length
             units_to_format = dimension_data["custom_units"] if dimension_data["custom_units"] else [None]
-            parts = [self.format_value(context, length, suppress_zero_feet=dimension_data["suppress_zero_feet"], custom_unit=unit) for unit in units_to_format]
+            parts = [
+                self.format_value(
+                    context, length, suppress_zero_feet=dimension_data["suppress_zero_feet"], custom_unit=unit
+                )
+                for unit in units_to_format
+            ]
             return "R" + dimension_data["separator"].join(str(p) for p in parts)
 
         self.draw_dimension_text(
@@ -1716,7 +1719,7 @@ class PlanLevelDecorator(BaseDecorator):
                 description,
                 dimension_data,
                 box_alignment=box_alignment,
-                pos=p0,
+                pos=p0 + Vector((0, 4 * self.get_viewport_drawing_scale(context))),  # 1 mm, as in svgwriter.py.
                 text_dir=text_dir,
                 gap=8,
                 center=False,
@@ -1756,7 +1759,7 @@ class SectionLevelDecorator(BaseDecorator):
             # callout head on first vert
             if edge[0] == 0:
                 side = (edge_dir.yx * Vector((1, -1))).to_3d()
-                text_position = v0 + gap + side * callout_gap
+                text_position = v0 + Vector((0, 14 * viewportDrawingScale, 0))  # 3.5 mm, as in svgwriter.py.
                 text_dir = -edge_dir
                 callout_head = get_callout_head(edge_dir, side, callout_size, callout_gap)
                 start_i = add_verts_sequence([v + v0 for v in callout_head], start_i, **out_kwargs, closed=False)
@@ -2957,6 +2960,8 @@ class DecorationsHandler:
             try:
                 if only_selected and not obj.select_get():
                     continue
+                decorator.text_style = svg_text.get_text_style(obj)
+                decorator.should_place_characters = bool(only_selected)
                 decorator.decorate(context, obj)
             except ReferenceError:
                 DecoratorData.is_loaded = False

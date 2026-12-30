@@ -97,7 +97,7 @@ def load_verts(file: ifcopenshell.file, shapes: Iterable[Shape]) -> None:
     for shape in shapes:
         if not shape.has_verts:
             shape.has_verts = True
-            groups[shape.key][shape.id] = shape
+            groups[shape.key[:2]][shape.id] = shape
     for (context, offset), group in groups.items():
         settings = ifcopenshell.geom.settings()
         settings.set("dimensionality", ifcopenshell.ifcopenshell_wrapper.CURVES_SURFACES_AND_SOLIDS)

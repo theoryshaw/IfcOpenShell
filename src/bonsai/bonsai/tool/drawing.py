@@ -2549,17 +2549,21 @@ class Drawing(bonsai.core.tool.Drawing):
                 elements = camera_view_elements
             else:
                 # This can probably be smarter
-                elements = set(ifc_file.by_type("IfcElement"))
+                if ifc_file.schema == "IFC2X3":
+                    elements = set(ifc_file.by_type("IfcElement") + ifc_file.by_type("IfcSpatialStructureElement"))
+                else:
+                    elements = set(ifc_file.by_type("IfcElement") + ifc_file.by_type("IfcSpatialElement"))
             if ifc_file.schema == "IFC2X3":
                 base_elements = set(ifc_file.by_type("IfcElement") + ifc_file.by_type("IfcSpatialStructureElement"))
             else:
                 base_elements = set(ifc_file.by_type("IfcElement") + ifc_file.by_type("IfcSpatialElement"))
-            elements = {e for e in (elements & base_elements) if e.is_a() != "IfcSpace"}
+            elements = elements & base_elements
 
         updated_set = set()
         for i in elements:
-            # exclude annotations to avoid including annotations from other drawings
-            if not i.is_a("IfcAnnotation"):
+            # exclude annotations to avoid including annotations from other drawings,
+            # except terrain contours, which belong to the model rather than a drawing
+            if not i.is_a("IfcAnnotation") or tool.Terrain.is_contour(i):
                 updated_set.add(i)
                 # add aggregate too, if element is host by one
                 if hasattr(i, "Decomposes") and (decomposes := i.Decomposes):
@@ -2568,6 +2572,14 @@ class Drawing(bonsai.core.tool.Drawing):
                     if aggregate.is_a("IfcProduct"):
                         updated_set.add(aggregate)
         elements = updated_set
+        if not include and param_was_none and camera_view_elements:
+            # Terrain contours belong to the model, not to a drawing, so the
+            # element filter above drops them like any other annotation; put back
+            # the ones in view. Added here rather than to that filter, which other
+            # PRs rewrite.
+            elements.update(
+                e for e in camera_view_elements if e.is_a("IfcAnnotation") and tool.Terrain.is_contour(e)
+            )
 
         # add annotations from the current drawing
         annotations = tool.Drawing.get_group_elements(tool.Drawing.get_drawing_group(drawing))
@@ -2585,7 +2597,6 @@ class Drawing(bonsai.core.tool.Drawing):
                 else:
                     elements -= ifcopenshell.util.selector.filter_elements(ifc_file, exclude)
             except (json.JSONDecodeError, ValueError):
-                elements -= ifcopenshell.util.selector.filter_elements(ifc_file, exclude)
                 elements -= ifcopenshell.util.selector.filter_elements(ifc_file, exclude)
         elements -= set(ifc_file.by_type("IfcOpeningElement"))
         return elements
@@ -2645,7 +2656,20 @@ class Drawing(bonsai.core.tool.Drawing):
         elements = cls.get_elements_in_camera_view(
             tool.Ifc.get_object(drawing), [tool.Ifc.get_object(e) for e in ifc_file.by_type("IfcSpace")]
         )
-        # NOTE: EPset_Drawing.Include is not used to avoid adding other elements besides spaces
+        # Apply the Include filter to spaces too (#4785).
+        include = pset.get("Include", None)
+        if include:
+            try:
+                data = json.loads(include)
+                if isinstance(data, dict) and "filter_structure" in data:
+                    include_elements = tool.Search.execute_filter_groups_from_json(data, ifc_file)
+                elif isinstance(data, dict) and "query" in data:
+                    include_elements = ifcopenshell.util.selector.filter_elements(ifc_file, data["query"])
+                else:
+                    include_elements = ifcopenshell.util.selector.filter_elements(ifc_file, include)
+            except (json.JSONDecodeError, ValueError):
+                include_elements = ifcopenshell.util.selector.filter_elements(ifc_file, include)
+            elements &= include_elements
         exclude = pset.get("Exclude", None)
         if exclude:
             try:
@@ -2658,7 +2682,6 @@ class Drawing(bonsai.core.tool.Drawing):
                 else:
                     elements -= ifcopenshell.util.selector.filter_elements(ifc_file, exclude)
             except (json.JSONDecodeError, ValueError):
-                elements -= ifcopenshell.util.selector.filter_elements(ifc_file, exclude)
                 elements -= ifcopenshell.util.selector.filter_elements(ifc_file, exclude)
         return elements
 

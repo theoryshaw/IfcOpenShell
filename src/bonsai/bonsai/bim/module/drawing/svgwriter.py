@@ -358,7 +358,6 @@ class SvgWriter:
         self.precision = precision
         self.decimal_places = decimal_places
 
-
         for element in self.sort_annotations(annotations):
             self.draw_annotation(element)
 

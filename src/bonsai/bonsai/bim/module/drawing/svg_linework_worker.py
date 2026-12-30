@@ -320,7 +320,7 @@ class Model:
                 if obj := tool.Ifc.get_object(self.file.by_id(element_id)):
                     obj.matrix_world = Matrix(matrix)
             bpy.context.view_layer.update()
-            bpy.ops.bim.create_drawing()
+            bpy.ops.bim.create_drawing(should_generate_underlay=False, should_generate_annotation=False)
             done()
             self.cache.prepare(self.file, job["drawing"])
 
@@ -328,6 +328,7 @@ class Model:
     def shortcuts(self) -> Generator[None]:
         """Skip what isn't needed for linework, and don't do anything twice."""
         import bonsai.core.drawing
+        import bonsai.tool as tool
         from bonsai.bim.module.drawing.operator import CreateDrawing
         from bonsai.bim.module.drawing.svg_linework_cache import Serialiser
 
@@ -345,7 +346,7 @@ class Model:
                 filtered[query] = filter_elements(ifc_file, query)
             return filtered[query].copy()
 
-        def get_shapes(operator, ifc, geom_settings, context, offset, elements):
+        def get_shapes(operator, ifc, geom_settings, context, offset, elements, excluded_openings):
             nonlocal operation_count
             # Moved objects have just been updated in the IFC.
             operations = self.file.transaction.operations
@@ -356,13 +357,15 @@ class Model:
             materials = get_material_ids(self.file, elements)
             cache.shapes.invalidate(i for i, m in materials.items() if self.materials.get(i, m) != m)
             self.materials.update(materials)
-            return cache.shapes.get(
-                (tuple(context), tuple(map(float, offset))),
-                elements,
-                lambda missing: ifcopenshell.geom.iterator(
-                    geom_settings, ifc, multiprocessing.cpu_count(), include=missing
-                ),
-            )
+            key = (tuple(context), tuple(map(float, offset)), frozenset(o.id() for o in excluded_openings))
+            with tool.Sequence.status_hidden_openings_uncut(ifc, elements, excluded_openings):
+                return cache.shapes.get(
+                    key,
+                    elements,
+                    lambda missing: ifcopenshell.geom.iterator(
+                        geom_settings, ifc, multiprocessing.cpu_count(), include=missing
+                    ),
+                )
 
         def get_signature(operator):
             pset = ifcopenshell.util.element.get_pset(operator.camera_element, "EPset_Drawing") or {}
@@ -390,8 +393,6 @@ class Model:
         replacements = (
             (ifcopenshell.util.selector, "filter_elements", filter_once),
             (bonsai.core.drawing, "sync_references", lambda *args, **kwargs: None),  # Only affects annotations.
-            (CreateDrawing, "generate_underlay", lambda *args: None),
-            (CreateDrawing, "generate_annotation", lambda *args: None),
             (CreateDrawing, "get_shapes", get_shapes),
             (CreateDrawing, "get_shape_ids_in_view", get_ids_in_view),
             (CreateDrawing, "setup_serialiser", setup),

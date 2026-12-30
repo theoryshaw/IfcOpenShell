@@ -466,7 +466,9 @@ class SvgOverlay:
         depth = -(camera.data.clip_start + camera.data.clip_end) / 2
         matrix = camera.matrix_world @ Matrix.Translation(((left + right) / 2, (bottom + top) / 2, depth))
         matrix @= Matrix.Diagonal((right - left, top - bottom, 1, 1))
-        corners = [location_3d_to_region_2d(context.region, region_3d, matrix @ Vector((v, v, 0))) for v in (-0.5, 0.5)]
+        corners = [
+            location_3d_to_region_2d(context.region, region_3d, matrix @ Vector((v, v, 0))) for v in (-0.5, 0.5)
+        ]
         if None in corners:
             return
         cls.track_view(context.region, corners)
@@ -501,7 +503,9 @@ class SvgOverlay:
         y0, y1 = 0.5 - (y + h - py) / ph, 0.5 - (y - py) / ph
         shader = gpu.shader.from_builtin("IMAGE_COLOR")
         positions = ((x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0))
-        batch = batch_for_shader(shader, "TRI_FAN", {"pos": positions, "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))})
+        batch = batch_for_shader(
+            shader, "TRI_FAN", {"pos": positions, "texCoord": ((0, 0), (1, 0), (1, 1), (0, 1))}
+        )
         shader.bind()
         shader.uniform_float("color", (1, 1, 1, opacity))
         shader.uniform_sampler("image", texture)

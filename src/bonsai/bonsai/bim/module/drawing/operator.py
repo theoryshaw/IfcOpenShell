@@ -506,7 +506,16 @@ class CreateDrawing(bpy.types.Operator):
         return {"FINISHED"}
 
     def get_camera_dimensions(self) -> tuple[float, float]:
-        return tool.Drawing.get_camera_dimensions(self.camera)
+        assert bpy.context.scene
+        render = bpy.context.scene.render
+        assert isinstance(self.camera.data, bpy.types.Camera)
+        if self.is_landscape(render):
+            width = self.camera.data.ortho_scale
+            height = width / render.resolution_x * render.resolution_y
+        else:
+            height = self.camera.data.ortho_scale
+            width = height / render.resolution_y * render.resolution_x
+        return width, height
 
     def combine_svgs(
         self, context: bpy.types.Context, underlay: Optional[str], linework: Optional[str], annotation: Optional[str]
@@ -667,13 +676,16 @@ class CreateDrawing(bpy.types.Operator):
         ifc: ifcopenshell.file,
         geom_settings: ifcopenshell.geom.settings,
         context: list[int],
-        offset: tuple[float, float, float],
+        offset: np.ndarray,
         elements: set[ifcopenshell.entity_instance],
+        excluded_openings: set[ifcopenshell.entity_instance],
     ) -> list:
         """The hidden Blender that updates linework in the background replaces this, to keep shapes."""
-        # The iterator owns the shapes.
-        self.iterator = ifcopenshell.geom.iterator(geom_settings, ifc, multiprocessing.cpu_count(), include=elements)
-        return list(self.iterator)
+        iterator = ifcopenshell.geom.iterator(geom_settings, ifc, multiprocessing.cpu_count(), include=elements)
+        with tool.Sequence.status_hidden_openings_uncut(ifc, elements, excluded_openings):
+            # It owns the shapes.
+            self.iterator = iterator
+            return list(iterator)
 
     def get_shape_ids_in_view(self, shapes: list) -> set[int]:
         """Find the shapes that touch the camera's volume, as nothing else can end up in the drawing.

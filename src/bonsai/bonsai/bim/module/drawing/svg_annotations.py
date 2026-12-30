@@ -44,10 +44,15 @@ def get_excluded(
 
 
 def get_annotations(drawing: ifcopenshell.entity_instance) -> list[ifcopenshell.entity_instance]:
+    file = tool.Ifc.get()
     elements = set(tool.Drawing.get_group_elements(tool.Drawing.get_drawing_group(drawing)) or ())
-    if elements and (exclude := ifcopenshell.util.element.get_pset(drawing, "EPset_Drawing", "Exclude")):
+    if any(tool.Terrain.is_contour(e) for e in file.by_type("IfcAnnotation")):
+        # Contours belong to the model, so which ones are shown depends on the drawing's view and filters.
+        shown = tool.Drawing.get_drawing_elements(drawing)
+        elements = {e for e in shown if e in elements or e.is_a("IfcAnnotation")}
+    elif elements and (exclude := ifcopenshell.util.element.get_pset(drawing, "EPset_Drawing", "Exclude")):
         # Finding every element in the drawing would give the same result, but takes seconds in a large model.
-        elements -= get_excluded(tool.Ifc.get(), exclude, elements)
+        elements -= get_excluded(file, exclude, elements)
 
     return sorted(
         elements,

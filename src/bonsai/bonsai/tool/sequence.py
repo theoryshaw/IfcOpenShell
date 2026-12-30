@@ -1881,9 +1881,19 @@ class Sequence(bonsai.core.tool.Sequence):
 
     @classmethod
     def apply_visibility_to_voids(cls, visible_elements: set[ifcopenshell.entity_instance]) -> None:
-        """Record the voiding openings hidden by the status filter and recut their hosts.
+        """Record the voiding openings hidden by the status filter and recut their hosts."""
+        cls.set_hidden_openings({o for o in tool.Ifc.get().by_type("IfcOpeningElement") if o not in visible_elements})
+
+    @classmethod
+    def set_hidden_openings(cls, openings: set[ifcopenshell.entity_instance]) -> None:
+        """Skip the cuts of these voiding openings, replacing any hidden before, and recut
+        the hosts whose openings changed. An opening with a demolition infill stays cut,
+        as the infill fills it.
 
         The IFC model is left unmodified, see ``status_hidden_openings_uncut``."""
+        from bonsai.bim.module.void.demolition_infill import has_infill
+
+        openings = {opening for opening in openings if not has_infill(opening)}
         ifc_file = tool.Ifc.get()
         previous = cls._status_hidden_openings if cls._status_hidden_openings_file is ifc_file else set()
         hosts: dict[int, ifcopenshell.entity_instance] = {}
@@ -1894,7 +1904,7 @@ class Sequence(bonsai.core.tool.Sequence):
             if not (host := rels[0].RelatingBuildingElement):
                 continue
             hosts[opening.id()] = host
-            if opening not in visible_elements:
+            if opening in openings:
                 hidden.add(opening.id())
 
         cls._status_hidden_openings = hidden
@@ -1913,11 +1923,16 @@ class Sequence(bonsai.core.tool.Sequence):
     @classmethod
     @contextmanager
     def status_hidden_openings_uncut(
-        cls, ifc_file: ifcopenshell.file, elements: Iterable[ifcopenshell.entity_instance]
+        cls,
+        ifc_file: ifcopenshell.file,
+        elements: Iterable[ifcopenshell.entity_instance],
+        also_hidden: Iterable[ifcopenshell.entity_instance] = (),
     ) -> Generator[None]:
-        """Unset the representation of the elements' status-hidden openings, so the
-        geometry kernel skips their cuts, and restore it on exit. Not recorded for undo."""
-        hidden = cls._status_hidden_openings if ifc_file is cls._status_hidden_openings_file else ()
+        """Unset the representation of the elements' status-hidden openings, and of any
+        openings in ``also_hidden``, so the geometry kernel skips their cuts, and restore
+        it on exit. Not recorded for undo."""
+        hidden = cls._status_hidden_openings if ifc_file is cls._status_hidden_openings_file else set()
+        hidden = hidden | {opening.id() for opening in also_hidden}
         stashed = [
             (opening, representation)
             for element in elements
